@@ -531,6 +531,12 @@ button.brand { border: 0; background: none; padding: 0; margin: 0; color: inheri
   border-radius: 999px; background: #d93a3a; color: #fff; font-size: 12px; font-weight: 700;
 }
 
+.insta { width: 100%; max-width: 380px; align-self: center; height: 600px; border-radius: 14px; overflow: hidden; background: #fff; border: 1px solid var(--line); }
+.insta iframe { width: 100%; height: 100%; border: 0; display: block; }
+.item .insta { height: 520px; max-width: 340px; align-self: flex-start; }
+.reel-row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+.reel-row .field { flex: 1 1 220px; }
+
 /* ---------- Account panel extras ---------- */
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .field-label { font-size: 13px; color: var(--ink-soft); margin-bottom: -6px; }
@@ -703,6 +709,13 @@ const CONFIG = {
   // Your AP RERA agent registration number, once you have it, e.g. "A/VSP/2026/000123".
   // It is shown on sale and BnB listings and on the About page. Leave "" until then.
   reraNumber: "",
+
+  // Video tours. You post owners' videos as reels on your own Instagram account and paste
+  // the reel link in Review listings. Your Instagram profile link is shown on the About page.
+  instagramUrl: "",
+  // true lets owners upload a video straight into your Supabase storage (uses storage space).
+  // false: owners send their video to your WhatsApp instead, and you post it as a reel.
+  videoUploads: false,
 
   // AI assistant (see supabase/functions/assistant). Answers visitors instantly and saves
   // their enquiries for you. Set to false to hide the chat button.
@@ -1212,7 +1225,11 @@ function openListing(id) {
 
   // Video tour first: it answers most questions before anyone travels for a visit.
   const vid = youtubeId(l.video);
-  if (isUploadedVideo(l.video)) s.append(videoPlayer(l.video, l.title));
+  if (instaEmbed(l.reel)) {
+    s.append(reelPlayer(l.reel, l.title));
+    const a = el("a", "video-link", "Watch on Instagram"); a.href = l.reel; a.target = "_blank"; a.rel = "noopener";
+    s.append(a);
+  } else if (isUploadedVideo(l.video)) s.append(videoPlayer(l.video, l.title));
   else if (vid) {
     const box = el("div", "video");
     const f = el("iframe");
@@ -1564,6 +1581,12 @@ function viewAbout() {
     "The app asks for your location only to centre the map near you. It is not saved. Place searches are sent to OpenStreetMap services to find the place.",
     "You can edit or delete your listings at any time from My listings. To delete your account, contact us.");
   if (CONFIG.reraNumber) sec("Registration", n + " is a registered real estate agent with the Andhra Pradesh Real Estate Regulatory Authority (AP RERA). Registration No. " + CONFIG.reraNumber + ".");
+  if (CONFIG.instagramUrl) {
+    const d = el("section", "about"); d.append(el("h3", "", "Video tours"));
+    d.append(el("p", "", "We post video tours of our listings on Instagram."));
+    const a = el("a", "btn", "Follow us on Instagram"); a.href = CONFIG.instagramUrl; a.target = "_blank"; a.rel = "noopener";
+    d.append(a); body.append(d);
+  }
   sec("Please note", "Listing details are provided by owners. Always check the documents and see the property in person before you pay anything.");
   const btns = el("div", "btns");
   if (digits(CONFIG.whatsappNumber)) { const a = el("a", "btn wa", "WhatsApp us"); a.href = waLink(CONFIG.whatsappNumber, "Hi " + n + ", "); a.target = "_blank"; a.rel = "noopener"; btns.append(a); }
@@ -1617,7 +1640,7 @@ function updateFab() {
 
 /* Columns visitors may read. The real location of sale and BnB listings is in
    hidden columns; owners and admins get it through exact_locations(). */
-const LISTING_COLS = "id,public_id,owner_id,category,deal,title,area,lat,lng,price,details,description,video,photos,status,review_note,verified,created_at";
+const LISTING_COLS = "id,public_id,owner_id,category,deal,title,area,lat,lng,price,details,description,video,photos,status,review_note,verified,reel,created_at";
 async function exactLocations(ids) {
   const out = new Map();
   if (!sb || !ids.length) return out;
@@ -1646,7 +1669,7 @@ async function loadFromSupabase() {
     return {
       id: r.public_id, uid: r.id, category: r.category, deal: r.deal, title: r.title, area: r.area,
       lat: r.lat, lng: r.lng, price: r.price || "", details: r.details || "", description: r.description || "",
-      video: r.video || "", photos: (r.photos || []).filter(u => /^https:\/\//.test(u)), listed: r.created_at || "", verified: !!r.verified,
+      video: r.video || "", photos: (r.photos || []).filter(u => /^https:\/\//.test(u)), listed: r.created_at || "", verified: !!r.verified, reel: r.reel || "",
       ownerName: direct ? (c.owner_name || "") : "", ownerPhone: direct ? (c.owner_phone || "") : ""
     };
   });
@@ -1814,7 +1837,27 @@ const removePhotos = removeFiles;
 const MAX_VIDEO_MB = 50, MAX_VIDEO_SECONDS = 90;
 const VIDEO_EXT = { "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/3gpp": "3gp", "video/x-m4v": "m4v" };
 const isUploadedVideo = v => /^https:\/\/\S+\/storage\/v1\/object\/public\/videos\//.test(String(v || ""));
-const hasVideo = l => !!(l && (youtubeId(l.video) || isUploadedVideo(l.video)));
+/* Instagram reel or post link -> embed address, e.g. instagram.com/reel/ABC123/ */
+function instaEmbed(url) {
+  const m = String(url || "").match(/instagram\.com\/(?:[\w.]+\/)?(reels?|p|tv)\/([\w-]{5,40})/i);
+  if (!m) return "";
+  const kind = /^p$/i.test(m[1]) ? "p" : "reel";
+  return "https://www.instagram.com/" + kind + "/" + m[2] + "/embed/";
+}
+const hasVideo = l => !!(l && (instaEmbed(l.reel) || youtubeId(l.video) || isUploadedVideo(l.video)));
+function reelPlayer(url, title) {
+  const box = el("div", "insta");
+  const f = el("iframe");
+  f.src = instaEmbed(url); f.title = "Video tour of " + title; f.loading = "lazy";
+  f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen"; f.allowFullscreen = true;
+  f.setAttribute("scrolling", "no");
+  box.append(f);
+  return box;
+}
+function waVideoButton(label, l) {
+  return waButton(label, CONFIG.whatsappNumber, () => "Hi " + CONFIG.appName + ", here is the video tour for my listing" +
+    (l && l.id ? " " + l.id : "") + (l && l.title ? ": " + l.title + (l.area ? ", " + l.area : "") : "") + ". (Attach the video below.)");
+}
 function videoDuration(file) {
   return new Promise(resolve => {
     const v = document.createElement("video");
@@ -2049,7 +2092,7 @@ function viewPost() {
     const ph = digits(draft.ownerPhone);
     if (ph.length < 10 || ph.length > 13) return fail("Enter your 10-digit phone number.");
     if (draft.youtube.trim() && !youtubeId(draft.youtube)) return fail("The video link must be a YouTube link.");
-    if (!editing && !draft.nudged && !draft.videoFile && !draft.videoUrl && !draft.youtube.trim()) {
+    if (CONFIG.videoUploads && !editing && !draft.nudged && !draft.videoFile && !draft.videoUrl && !draft.youtube.trim()) {
       draft.nudged = true;
       say(msg, "soft", "Tip: listings with a video tour get more serious enquiries and fewer wasted visits. Add one above, or tap again to post without a video.");
       send.textContent = "Post without video";
@@ -2060,7 +2103,7 @@ function viewPost() {
     for (const f of draft.files) if (f.size > 25 * 1024 * 1024) return fail("One photo is very large (over 25 MB). Please choose a smaller one.");
     send.disabled = true;
     const uploaded = [];
-    let saved = false;
+    let saved = false, posted = null;
     try {
       for (let i = 0; i < draft.files.length; i++) {
         say(msg, "soft", "Uploading photo " + (i + 1) + " of " + draft.files.length + "...");
@@ -2102,14 +2145,15 @@ function viewPost() {
         removeFiles(draft.removed);
         notifyListing(draft.id);
       } else {
-        const ins = await sb.from("listings").insert(Object.assign({ owner_id: session.user.id }, fields)).select("id").single();
+        const ins = await sb.from("listings").insert(Object.assign({ owner_id: session.user.id }, fields)).select("id,public_id").single();
         if (ins.error) throw ins.error;
         saved = true;
         const con = await sb.from("listing_contacts").insert(Object.assign({ listing_id: ins.data.id }, contact));
         if (con.error) throw con.error;
         notifyListing(ins.data.id);
+        posted = { id: ins.data.public_id, title: fields.title, area: fields.area };
       }
-      draft = newDraft(); clearDraftMarker(); reloadListings(); viewDone(editing);
+      draft = newDraft(); clearDraftMarker(); reloadListings(); viewDone(editing, posted);
     } catch (e) {
       if (!saved) removePhotos(uploaded);
       send.disabled = false;
@@ -2124,19 +2168,28 @@ function viewPost() {
     two(fieldOf("Area and city", bind("area", "input", { maxLength: 60, placeholder: "e.g. Madhurawada, Visakhapatnam" })), fieldOf("Price", price)),
     fieldOf("Size and details", bind("details", "input", { maxLength: 140, placeholder: "e.g. 2 BHK · 1,050 sq ft · 2nd floor" })),
     fieldOf("Description", bind("description", "textarea", { maxLength: 600, placeholder: "Anything a visitor should know" })),
-    el("span", "field-label", "Video tour (recommended)"), videoBox, addVideo, videoNote, ytField,
+    el("span", "field-label", "Video tour (recommended)"),
+    ...(CONFIG.videoUploads ? [videoBox, addVideo, videoNote, ytField] : [
+      el("p", "msg soft", "Record a short walk-through on your phone (up to 1½ minutes) and send it to us on WhatsApp. We post it as a reel on our Instagram and add it to your listing."),
+      waVideoButton("Send your video on WhatsApp", { get title() { return draft.title; }, get area() { return draft.area; }, id: draft.publicId }),
+      ytField
+    ]),
     el("span", "field-label", "Photos"), photoBox, addPhotos, photoNote,
     two(fieldOf("Your name", bind("ownerName", "input", { maxLength: 60, autocomplete: "name" })), fieldOf("Your phone", bind("ownerPhone", "input", { type: "tel", maxLength: 15, autocomplete: "tel", inputMode: "tel" }))),
     note, el("span", "field-label", "Location on the map"), locText
   );
   const r = el("div", "row"); r.append(here, pick); body.append(r, msg, send, btnEl(editing ? "Cancel" : "Back", "btn quiet", editing ? viewMine : viewHome));
 }
-function viewDone(edited) {
+function viewDone(edited, posted) {
   const body = openPanel(edited ? "Changes sent" : "Sent for approval");
   body.append(el("p", "msg ok", edited
     ? "Thank you. " + CONFIG.appName + " will check your changes and the listing will be back on the map once approved."
-    : "Thank you. " + CONFIG.appName + " will check your listing and it will appear on the map once approved."));
-  body.append(btnEl("Post another property", "btn wa", startPost), btnEl("My listings", "btn", viewMine));
+    : "Thank you. " + CONFIG.appName + " will check your listing and it will appear on the map once approved." + (posted && posted.id ? " Your listing ID is " + posted.id + "." : "")));
+  if (posted && !CONFIG.videoUploads) {
+    body.append(el("p", "msg soft", "Now send us a short video tour of the property on WhatsApp. We will post it on our Instagram and add it to your listing."));
+    body.append(waVideoButton("Send video on WhatsApp", posted));
+  }
+  body.append(btnEl("Post another property", posted && !CONFIG.videoUploads ? "btn" : "btn wa", startPost), btnEl("My listings", "btn", viewMine));
 }
 
 /* ---- my listings ---- */
@@ -2163,6 +2216,10 @@ async function viewMine() {
     else if (r.status === "rejected") card.append(el("p", "note", "Edit the listing to fix it and send it again."));
     const acts = el("div", "row");
     acts.append(btnEl("Edit", "btn small", () => editListing(r.id)));
+    if (!CONFIG.videoUploads && !r.reel && r.status !== "rejected") {
+      const sv = waVideoButton("Send video", { id: r.public_id, title: r.title, area: r.area });
+      sv.classList.add("small"); acts.append(sv);
+    }
     if (r.status === "active") acts.append(btnEl("View on map", "btn small", () => { closePanel(); focusListing(r.public_id); }));
     let armed = false;
     const del = btnEl("Delete", "btn small danger", async () => {
@@ -2222,7 +2279,7 @@ async function viewEnquiries(tab) {
 async function setListingStatus(id, status, note, extra) {
   let res = await sb.from("listings").update(Object.assign({ status, review_note: note || null }, extra || {})).eq("id", id);
   // Databases set up before review notes or the verified flag existed: save the status alone.
-  if (res.error && /review_note|verified/.test(res.error.message || "")) res = await sb.from("listings").update({ status }).eq("id", id);
+  if (res.error && /review_note|verified|reel/.test(res.error.message || "")) res = await sb.from("listings").update({ status }).eq("id", id);
   return res;
 }
 async function viewAdmin(tab) {
@@ -2283,13 +2340,28 @@ async function viewAdmin(tab) {
       if (res.error) { b.disabled = false; toast("Could not update. Try again."); return; }
       done(okText);
     });
+    // Video tour: paste the link of the reel you posted on your Instagram.
+    const reelIn = inp("input", { type: "url", value: r.reel || "", placeholder: "https://www.instagram.com/reel/..." });
+    const reelRow = el("div", "reel-row");
+    const reelSave = btnEl(r.reel ? "Update reel" : "Save reel", "btn small", async () => {
+      const v = reelIn.value.trim();
+      if (v && !instaEmbed(v)) { toast("Paste an Instagram reel or post link."); return; }
+      reelSave.disabled = true;
+      const res = await sb.from("listings").update({ reel: v || null }).eq("id", r.id);
+      if (res.error) { reelSave.disabled = false; toast("Could not save. Run the latest supabase/schema.sql first."); return; }
+      done(v ? "Reel added to the listing." : "Reel removed.");
+    });
+    reelRow.append(fieldOf("Instagram reel (video tour)", reelIn), reelSave);
+    if (instaEmbed(r.reel)) card.append(reelPlayer(r.reel, r.title));
     // Verified badge: tick only after you have checked the documents yourself.
     const ver = inp("input", { type: "checkbox", checked: !!r.verified });
     const verRow = el("label", "check");
     verRow.append(ver, document.createTextNode(" Documents checked (shows a Verified badge)"));
     const approve = btnEl("Approve", "btn small wa", async () => {
       approve.disabled = true;
-      const res = await setListingStatus(r.id, "active", null, { verified: ver.checked });
+      const v = reelIn.value.trim();
+      if (v && !instaEmbed(v)) { approve.disabled = false; toast("The reel link should be an Instagram reel or post link."); return; }
+      const res = await setListingStatus(r.id, "active", null, Object.assign({ verified: ver.checked }, v !== (r.reel || "") ? { reel: v || null } : {}));
       if (res.error) { approve.disabled = false; toast("Could not update. Try again."); return; }
       done("Approved. It is now on the map.");
     });
@@ -2303,6 +2375,7 @@ async function viewAdmin(tab) {
       });
       acts.append(btnEl("View on map", "btn small", () => { closePanel(); focusListing(r.public_id); }), vt, askReason("Remove from map", "rejected", "Removed from the map."));
     } else acts.append(approve);
+    card.append(reelRow);
     if (tab !== "active") card.append(verRow);
     card.append(reasonBox, acts); body.append(card);
   });

@@ -22,6 +22,8 @@
 --     into their own folder.
 --   * Sets up the public "videos" bucket for video tours (one short video per
 --     listing, up to 50 MB), with the same owner-folder rule as photos.
+--   * Adds an admin-only "reel" link: the Instagram reel you post from your
+--     own account as the listing's video tour.
 --   * Adds an admin-only "verified" flag (shows a Verified badge once you
 --     have checked the documents).
 --   * Creates the "enquiries" table where the AI assistant saves buyers'
@@ -71,6 +73,8 @@ alter table public.listings add column if not exists exact_lng double precision;
 alter table public.listings add column if not exists verified boolean not null default false;
 -- When the admin was emailed about this listing (so each alert is sent once).
 alter table public.listings add column if not exists notified_at timestamptz;
+-- Instagram reel (video tour) posted from your own account; only admins set it.
+alter table public.listings add column if not exists reel text check (char_length(reel) <= 300);
 
 create index if not exists listings_status_idx on public.listings (status);
 create index if not exists listings_owner_idx on public.listings (owner_id);
@@ -122,6 +126,7 @@ begin
       new.status := 'pending';
       new.review_note := null;
       new.verified := false;
+      new.reel := null;
     end if;
     if app_user then new.notified_at := null; end if;
     if new.public_id is null or new.public_id = '' then
@@ -147,6 +152,7 @@ begin
       new.review_note := null;
       new.verified := false;
       new.notified_at := null; -- so you get an email about the edit too
+      new.reel := old.reel;     -- only admins attach or change the Instagram reel
     end if;
   end if;
 
@@ -191,7 +197,7 @@ update public.listings set lat = lat where exact_lat is null;
 -- The app asks for columns by name; if you add a column, add it here too.
 revoke select on public.listings from anon, authenticated;
 grant select (id, public_id, owner_id, category, deal, title, area, lat, lng, price, details,
-              description, video, photos, status, review_note, verified, created_at, updated_at)
+              description, video, photos, status, review_note, verified, reel, created_at, updated_at)
   on public.listings to anon, authenticated;
 
 -- Real locations, for the listing's owner and for admins only.

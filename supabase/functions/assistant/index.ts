@@ -41,7 +41,7 @@ const publicDb = createClient(SUPABASE_URL, PUBLIC_KEY, noSession);
 const serverDb = createClient(SUPABASE_URL, SECRET_KEY, noSession);
 const anthropic = new Anthropic(); // reads ANTHROPIC_API_KEY
 
-const COLS = "id,public_id,category,deal,title,area,lat,lng,price,details,description,video,photos,verified,created_at";
+const COLS = "id,public_id,category,deal,title,area,lat,lng,price,details,description,video,photos,verified,reel,created_at";
 
 /* Email alert to the admin. Optional: does nothing until RESEND_API_KEY and ALERT_EMAIL are set. */
 async function sendAlert(subject: string, lines: string[]) {
@@ -78,7 +78,7 @@ function summary(r: Row, near?: [number, number]) {
     details: text(r.details), photos: (r.photos || []).length,
     listed: String(r.created_at || "").slice(0, 10),
     verified: r.verified ? "documents checked by " + APP : "not yet verified",
-    video_tour: r.video ? "yes" : "no",
+    video_tour: r.reel || r.video ? "yes, open the listing to watch it" : "no",
     contact: direct ? "owner directly" : `through ${APP} only`,
   };
   if (near) out.distance_km = Math.round(km(near, [r.lat, r.lng]) * 10) / 10;

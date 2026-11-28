@@ -112,6 +112,12 @@ If anything fails, take a screenshot and share it.
 
 ## Part H. Your daily routine
 
+**Video tours via your Instagram** (owners send you their video on WhatsApp; the app shows them a button for this):
+1. Save the owner's video from WhatsApp and post it as a **reel** on your business Instagram. Your account must be **public** so the reel can play inside the app.
+2. In the caption, write the listing ID (e.g. HS-48213) and "Ask us on the Lands n Lords app". For sale and BnB, don't show the house number, the owner's face or name boards.
+3. On the reel, tap **⋯** (or the share arrow), then **Copy link**.
+4. In the app: **My account** → **Review listings** → find the listing → paste into **Instagram reel** → **Save reel** (or just **Approve**; the reel is saved with it).
+
 - **Red number on "My account"**: listings waiting for approval plus new enquiries.
 - **Review listings**: check the details, video and photos. Tick **Documents checked** only after you have actually seen the documents (title deed, EC, layout approval). Approve, or Reject with a reason the owner will see.
 - **Enquiries**: call or WhatsApp each person, then tap **Mark handled**.
@@ -128,10 +134,11 @@ If anything fails, take a screenshot and share it.
 - [ ] Load **30–50 real listings** before you advertise.
 
 **Settings**
+- [ ] Your Instagram profile link in `index.html`: `instagramUrl: "https://www.instagram.com/yourpage/"` (shows a "Follow us on Instagram" button on the About page).
 - [ ] Replace the temporary number with the business number: in `index.html` change `whatsappNumber` (digits only, e.g. `919876543210`) and `callNumber` (e.g. `+919876543210`). Also update the `BUSINESS_PHONE` secret in Supabase.
 - [ ] Sign-up emails for many owners: Supabase's built-in email sends only a few per hour. Connect a free email service (e.g. Brevo) in Supabase → **Authentication** → **Emails** → **SMTP settings**.
 - [ ] Keep Supabase awake: free projects pause after about a week with no visits. Open the app regularly, or move to the Pro plan once you're live.
-- [ ] Storage: the free plan holds about 20–30 video tours. Move to Pro when it fills (Supabase → **Storage** shows usage).
+- [ ] Video tours live on your Instagram, so they use no Supabase storage. (If you ever set `videoUploads: true`, owners upload videos into Supabase instead; the free plan holds about 20–30.)
 - [ ] Keep some credit in your Anthropic account for the assistant.
 
 ---
@@ -162,4 +169,4 @@ If anything fails, take a screenshot and share it.
 | "Could not load enquiries" or video upload fails | Run Part B again |
 | Sign-up email never arrives | Part D step 2 tip, or set up SMTP (Part I) |
 | Map shows no listings | Listings appear only after you approve them |
-| A video is rejected | Keep it under 1½ minutes and 50 MB; record in HD (720p/1080p), not 4K |
+| A reel shows a blank box | Your Instagram account must be public, and the link must be a reel or post link (Copy link from the reel) |

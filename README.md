@@ -13,7 +13,7 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - Filters for Houses and Lands, and for Rent, Sale, Lease and BnB
 - Place search with suggestions, and a "near me" view
 - List view of listings in the current map area, nearest first
-- Listing card with a **video tour** first (uploaded from the owner's phone, or a YouTube link), photos (full-screen viewer with swipe), price and details
+- Listing card with a **video tour** first: an **Instagram reel** you post from your own account (owners send you the video on WhatsApp), or a YouTube link; photos (full-screen viewer with swipe), price and details
 - **Verified** badge on listings whose documents you have checked, and a "▶ Video tour" badge; the list view can show video tours only
 - Rent and lease (houses and land): contact the owner directly by WhatsApp or call, with directions
 - Sale and BnB: WhatsApp and Call go to your number, so enquiries (and your commission) come through you. The owner's number is never shown.
@@ -29,13 +29,15 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 
 **Owners**
 - Create an account, sign in, reset a forgotten password
-- Post a property: details, location (GPS or tap on the map), a **video tour recorded on the phone** (up to 1½ minutes and 50 MB, with upload progress) or a YouTube link, and up to 4 photos (resized automatically). Owners who skip the video get a gentle reminder.
+- Post a property: details, location (GPS or tap on the map), up to 4 photos (resized automatically), and a **"Send your video on WhatsApp"** button for the video tour (with the listing ID filled in). A YouTube link also works.
+- Optional (`videoUploads: true`): owners upload the video straight into Supabase storage instead (up to 1½ minutes and 50 MB, with upload progress)
 - My listings: see status, read the reason if a listing was not approved, edit, delete
 
 **Admin**
 - Review waiting listings with the owner's contact details, approve, or reject with a reason the owner sees
 - Remove live listings from the map, and restore rejected ones
 - Enquiries inbox: everyone who left their number with the assistant, with WhatsApp and Call buttons and a "handled" marker
+- Paste the **Instagram reel** link into a listing from Review listings; it plays inside the listing for visitors
 - Tick "Documents checked" when approving (or "Mark as Verified" later) to show the Verified badge
 - A red count on **My account** shows how many listings and enquiries are waiting
 - Optional **email alerts** for every new enquiry and every new or edited listing
@@ -51,6 +53,8 @@ Open `index.html` and find the `CONFIG` block near the top of the script:
 | `callNumber` | Number visitors call for sale and BnB listings. Falls back to `whatsappNumber` if empty. |
 | `supabaseUrl`, `supabaseKey` | Your Supabase project URL and publishable (anon) key. Both are public by design. |
 | `directContact` | Which listings show the owner's phone to visitors. Default: rent and lease (houses and land). |
+| `instagramUrl` | Your Instagram profile link, shown as "Follow us on Instagram" on the About page. |
+| `videoUploads` | `false` (default): owners WhatsApp you their video and you post it as a reel. `true`: owners upload the video into Supabase storage. |
 | `reraNumber` | Your AP RERA agent registration number. Shown on sale and BnB listings and on the About page once filled in. |
 
 ### 2. Database (Supabase)
@@ -98,7 +102,7 @@ In Supabase > **Authentication > URL Configuration**:
 For GitHub Pages: repository **Settings > Pages**, deploy from the `main` branch, root folder. The app is then at `https://prasannakuma1.github.io/Lands-and-lords/`, which is already set in `og:image` and `og:url` for WhatsApp link previews. If you move to your own web address, update those two lines and the Supabase Site URL.
 
 ### Storage limits
-Supabase's free plan allows files up to 50 MB and 1 GB of storage in total: roughly 20–30 short video tours plus photos. When it fills up, move to the Pro plan, or ask owners for YouTube links, which cost nothing to store.
+Supabase's free plan allows 1 GB of storage in total, which is plenty for photos. Video tours are Instagram reels on your own account, so they use no storage. If you turn on `videoUploads`, each video can be up to 50 MB and the free plan holds roughly 20–30.
 
 ## Without Supabase
 If `supabaseUrl` is empty, the app reads listings from a Google Sheet published as CSV (`sheetCsvUrl`), or shows sample listings when that is empty too. Owner accounts and posting need Supabase.

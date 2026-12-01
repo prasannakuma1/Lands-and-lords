@@ -35,7 +35,7 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 
 **Owners**
 - Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)
-- **Listings stay fresh**: rent 15 days, house sale/lease/BnB and land lease 30 days, land sale 60 days, then the owner taps "Still available" or it leaves the map; "Mark as rented / sold" buttons
+- **Listings stay fresh**: house rent 15 days, house sale/lease 30 days, land sale/lease 60 days, BnB no limit; then the owner taps "Still available" or it leaves the map. "Mark as rented / sold" takes it off, and "Available again" puts it back
 - View counts on each listing (views, contact taps, shares)
 - Create an account, sign in, reset a forgotten password
 - Post a property: details, location (GPS or tap on the map), up to 4 photos (resized automatically), and a **"Send your video on WhatsApp"** button for the video tour (with the listing ID filled in). A YouTube link also works.

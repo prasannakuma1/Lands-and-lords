@@ -20,8 +20,9 @@ const TENANTS = { family: "Family", bachelors: "Bachelors", any: "Anyone" };
 const APPROVAL = { vmrda: "VMRDA", dtcp: "DTCP", rera: "RERA", panchayat: "Panchayat", other: "Other", unsure: "Not sure" };
 const BHKS = [1, 2, 3, 4, 5];
 const SQYD_PER_ACRE = 4840;
-/* How long a live listing stays up before the owner must confirm it (matches the database). */
-const LIFETIME_DAYS = (category, deal) => category === "house" && deal === "rent" ? 15 : category === "land" && deal === "sale" ? 60 : 30;
+/* How long a live listing stays up before the owner must confirm it (matches listing_lifetime
+   in supabase/schema.sql). null = BnB stays run continuously until the owner stops them. */
+const LIFETIME_DAYS = (category, deal) => deal === "bnb" ? null : category === "house" && deal === "rent" ? 15 : category === "land" ? 60 : 30;
 const CLOSE_REASON = { rent: "rented", sale: "sold", lease: "leased", bnb: "withdrawn" };
 
 const isDirect = l => CONFIG.directContact.includes(l.category + "-" + l.deal);

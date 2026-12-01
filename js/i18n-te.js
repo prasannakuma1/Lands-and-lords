@@ -521,5 +521,8 @@ window.I18N.te = {
   "{dir} facing": "{dir} ముఖం",
   "For {who}": "{who}కి",
   "Sleeps {n}": "{n} మంది ఉండవచ్చు",
-  "{body} approved": "{body} అనుమతి"
+  "{body} approved": "{body} అనుమతి",
+  "Available again": "మళ్లీ అందుబాటులో ఉంది",
+  "Back on the map until {date}.": "{date} వరకు మళ్లీ మ్యాప్‌లో ఉంది.",
+  "Back on the map.": "మళ్లీ మ్యాప్‌లో ఉంది."
 };

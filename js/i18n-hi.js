@@ -521,5 +521,8 @@ window.I18N.hi = {
   "{dir} facing": "{dir}मुखी",
   "For {who}": "{who} के लिए",
   "Sleeps {n}": "{n} लोग रुक सकते हैं",
-  "{body} approved": "{body} मंज़ूर"
+  "{body} approved": "{body} मंज़ूर",
+  "Available again": "फिर से उपलब्ध",
+  "Back on the map until {date}.": "{date} तक फिर से मैप पर है।",
+  "Back on the map.": "फिर से मैप पर है।"
 };

@@ -31,9 +31,10 @@
 --     add two kinds directly from the app: site-visit bookings and
 --     "alert me" requests. Only admins can read them.
 --   * Keeps the map fresh: a live listing expires automatically (house for
---     rent after 15 days, land for sale after 60, everything else after 30)
---     unless the owner taps "Still available". Owners can also mark a
---     listing sold / rented, which takes it off the map.
+--     rent after 15 days; house for sale or lease after 30; land for sale or
+--     lease after 60; BnB stays never expire) unless the owner taps "Still
+--     available". Owners can mark a listing sold / rented, which takes it off
+--     the map, and put it back with "Available again".
 --   * Stores structured details (price as a number, BHK, size, facing...)
 --     so visitors can filter and sort.
 --   * Counts listing views, contact taps, searches and visits per day
@@ -144,11 +145,13 @@ returns boolean language sql stable security definer set search_path = public as
 $$;
 
 -- How long a listing stays live before the owner must confirm it is still available.
+-- null = never expires (BnB stays run continuously until the owner stops them).
 create or replace function public.listing_lifetime(p_category text, p_deal text)
 returns interval language sql immutable as $$
   select case
+    when p_deal = 'bnb' then null
     when p_category = 'house' and p_deal = 'rent' then interval '15 days'
-    when p_category = 'land' and p_deal = 'sale' then interval '60 days'
+    when p_category = 'land' then interval '60 days'
     else interval '30 days'
   end;
 $$;
@@ -317,6 +320,24 @@ begin
   perform set_config('landsnlords.owner_action', '', true);
 end;
 $$;
+-- Owner (or admin) puts a sold / rented listing back on the map ("Available again").
+-- It was approved before, so it goes straight back live with a fresh clock.
+create or replace function public.reopen_listing(lid uuid)
+returns timestamptz language plpgsql security definer set search_path = public as $$
+declare until timestamptz;
+begin
+  if not exists (select 1 from public.listings
+                 where id = lid and status = 'closed' and (owner_id = auth.uid() or public.is_admin())) then
+    raise exception 'Only the owner can put this listing back.';
+  end if;
+  perform set_config('landsnlords.owner_action', 'on', true);
+  update public.listings set status = 'active' where id = lid returning expires_at into until;
+  perform set_config('landsnlords.owner_action', '', true);
+  return until;
+end;
+$$;
+revoke execute on function public.reopen_listing(uuid) from public, anon;
+grant execute on function public.reopen_listing(uuid) to authenticated;
 revoke execute on function public.renew_listing(uuid) from public, anon;
 revoke execute on function public.close_listing(uuid, text) from public, anon;
 grant execute on function public.renew_listing(uuid) to authenticated;

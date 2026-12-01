@@ -678,6 +678,16 @@ function renewButton(r, after) {
   });
   return b;
 }
+function reopenButton(r, after) {
+  const b = btnEl(t("Available again"), "btn small wa", async () => {
+    b.disabled = true;
+    const res = await sb.rpc("reopen_listing", { lid: r.id });
+    if (res.error) { b.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+    toast(res.data ? t("Back on the map until {date}.", { date: dateFmt(res.data) }) : t("Back on the map."));
+    reloadListings(); after();
+  });
+  return b;
+}
 async function viewMine() {
   const body = openPanel(t("My listings"));
   const msg = el("p", "msg soft", t("Loading..."));
@@ -724,6 +734,7 @@ async function viewMine() {
     }
     if (r.status === "active" && !expired) acts.append(btnEl(t("View on map"), "btn small", () => { closePanel(); focusListing(r.public_id); }));
     if (r.status === "active" || r.status === "pending") acts.append(closeButton(r, viewMine));
+    if (r.status === "closed") acts.append(reopenButton(r, viewMine));
     let armed = false;
     const del = btnEl(t("Delete"), "btn small danger", async () => {
       if (!armed) { armed = true; del.textContent = t("Tap again to delete"); return; }

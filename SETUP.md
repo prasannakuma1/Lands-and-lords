@@ -128,8 +128,11 @@ If anything fails, take a screenshot and share it.
 
 **How long listings stay live** (then the owner must tap "Still available"):
 - House for rent: 15 days
-- House for sale, lease or BnB, and land for lease: 30 days
-- Land for sale: 60 days
+- House for sale or lease: 30 days
+- Land for sale or lease: 60 days
+- BnB stays: no limit (they stay live until the owner taps "Stop listing")
+
+When a sold or rented property becomes free again, the owner taps **Available again** in My listings and it goes straight back on the map.
 
 **Video tours via your Instagram** (owners send you their video on WhatsApp; the app shows them a button for this):
 1. Save the owner's video from WhatsApp and post it as a **reel** on your business Instagram. Your account must be **public** so the reel can play inside the app.

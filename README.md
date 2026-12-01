@@ -9,6 +9,12 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 ## Features
 
 **Visitors**
+- English, Telugu and Hindi (⚙ Settings), plus satellite or street map by default
+- **Filters for every option**: price range per deal, BHK, house type, built-up size, furnishing, tenants, BnB guests, land type, land size, approval, facing, verified only, video tour only, recently listed; with an "alert me" when nothing matches
+- Sort by nearest, newest or price, both ways
+- **Book a site visit** on sale listings (day and time slot)
+- **Alert me**: buyers leave what they want and their number; you see them when a matching listing comes in
+- **Share as a picture**: a ready-made image of any listing for WhatsApp status or Instagram
 - Satellite or street map; nearby pins group into numbered bubbles when zoomed out
 - Filters for Houses and Lands, and for Rent, Sale, Lease and BnB
 - Place search with suggestions, and a "near me" view
@@ -28,12 +34,18 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - Installable on phones (Add to Home screen), with a link-preview image for WhatsApp shares
 
 **Owners**
+- Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)
+- **Listings stay fresh**: rent 15 days, house sale/lease/BnB and land lease 30 days, land sale 60 days, then the owner taps "Still available" or it leaves the map; "Mark as rented / sold" buttons
+- View counts on each listing (views, contact taps, shares)
 - Create an account, sign in, reset a forgotten password
 - Post a property: details, location (GPS or tap on the map), up to 4 photos (resized automatically), and a **"Send your video on WhatsApp"** button for the video tour (with the listing ID filled in). A YouTube link also works.
 - Optional (`videoUploads: true`): owners upload the video straight into Supabase storage instead (up to 1½ minutes and 50 MB, with upload progress)
 - My listings: see status, read the reason if a listing was not approved, edit, delete
 
 **Admin**
+- **Dashboard**: visits per day, listing views, contact taps, chats, site visits, alerts, most viewed listings, top searches, listings by status
+- Expiring and Closed tabs, with one-tap WhatsApp reminders to owners
+- Site visits by day and alert requests in Enquiries; matching buyers shown on each new listing
 - Review waiting listings with the owner's contact details, approve, or reject with a reason the owner sees
 - Remove live listings from the map, and restore rejected ones
 - Enquiries inbox: everyone who left their number with the assistant, with WhatsApp and Call buttons and a "handled" marker
@@ -109,7 +121,8 @@ If `supabaseUrl` is empty, the app reads listings from a Google Sheet published 
 
 ## Files
 ```
-index.html              the app (HTML, CSS and JavaScript)
+index.html              the page, styles and settings (CONFIG)
+js/                     the app code; i18n-te.js and i18n-hi.js are the Telugu and Hindi texts
 manifest.webmanifest    install-to-home-screen details
 icons/                  app icons and the link-preview image
 supabase/schema.sql     database tables, access rules, photo and video storage, enquiries

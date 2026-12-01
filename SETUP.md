@@ -112,6 +112,25 @@ If anything fails, take a screenshot and share it.
 
 ## Part H. Your daily routine
 
+**The red number on "My account"** = listings waiting for approval + new enquiries.
+
+**Every day**
+1. **Review listings → Waiting**: check details, photos, video. Tick **Documents checked** only after you have seen the documents. **Approve** or **Reject** with a reason. If a card shows "🔔 N people asked…", tap **WhatsApp** to tell those buyers straight away.
+2. **Enquiries**: four tabs.
+   - **New**: people who left their number in the chat.
+   - **Site visits**: bookings grouped by day; call to confirm.
+   - **Alerts**: buyers waiting for a property that matches.
+   - **Handled**: done.
+   Tap **Mark handled** when finished.
+3. **Review listings → Expiring**: listings that leave the map within 3 days. Tap **Ask owner** to WhatsApp the owner, then **Still available** (keeps it live) or **Mark as rented/sold**.
+
+**Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.
+
+**How long listings stay live** (then the owner must tap "Still available"):
+- House for rent: 15 days
+- House for sale, lease or BnB, and land for lease: 30 days
+- Land for sale: 60 days
+
 **Video tours via your Instagram** (owners send you their video on WhatsApp; the app shows them a button for this):
 1. Save the owner's video from WhatsApp and post it as a **reel** on your business Instagram. Your account must be **public** so the reel can play inside the app.
 2. In the caption, write the listing ID (e.g. HS-48213) and "Ask us on the Lands n Lords app". For sale and BnB, don't show the house number, the owner's face or name boards.
@@ -152,6 +171,24 @@ If anything fails, take a screenshot and share it.
 5. Click **Commit changes…** → **Commit changes**. The live app updates in 2–3 minutes.
 
 ---
+
+## Your own web address (optional, about ₹800 a year)
+
+A name like **landsnlords.in** looks more trustworthy than github.io.
+
+1. Buy the domain from a registrar (for example GoDaddy, Hostinger, Namecheap or BigRock).
+2. In the registrar's **DNS settings**, add these records:
+   - Four **A** records for `@` pointing to `185.199.108.153`, `185.199.109.153`, `185.199.110.153` and `185.199.111.153`.
+   - One **CNAME** record for `www` pointing to `prasannakuma1.github.io`.
+3. GitHub → repository → **Settings → Pages → Custom domain**: type `landsnlords.in` → **Save**. After a few minutes tick **Enforce HTTPS**.
+4. Supabase → **Authentication → URL Configuration**: change the Site URL and add a Redirect URL with the new address. Update the `APP_URL` secret.
+5. Ask Claude to update the share-preview address (`og:image`, `og:url`) in `index.html`.
+
+DNS changes can take up to a day to work everywhere.
+
+## Languages
+
+The app works in **English, Telugu and Hindi**. Visitors switch with the ⚙ button at the top. The app also starts in Telugu or Hindi automatically when the phone is set to that language. The translations are in `js/i18n-te.js` and `js/i18n-hi.js`: have a native speaker read them once, and correct any line on GitHub (pencil icon) by changing only the text on the right.
 
 ## When there's an update from Claude
 

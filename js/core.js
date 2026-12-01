@@ -1,0 +1,1149 @@
+/* Lands n Lords: map, listings, filters, listing card, list view, sharing, settings.
+   Settings live in index.html (CONFIG). Text shown to people goes through t() (js/i18n.js). */
+
+const DEALS = {
+  rent:  { label: "For rent",  chip: "Rent",  letter: "R" },
+  sale:  { label: "For sale",  chip: "Sale",  letter: "S" },
+  lease: { label: "For lease", chip: "Lease", letter: "L" },
+  bnb:   { label: "BnB stay",  chip: "BnB",   letter: "B" }
+};
+const CATS = {
+  house: { label: "Houses", one: "House", deals: ["rent", "sale", "lease", "bnb"] },
+  land:  { label: "Lands",  one: "Land",  deals: ["sale", "lease"] }
+};
+/* Structured details owners pick from; visitors filter on them. */
+const HOUSE_KINDS = { flat: "Apartment flat", house: "Independent house", villa: "Villa", portion: "Portion / floor" };
+const LAND_KINDS = { residential: "Residential plot", agricultural: "Agricultural land", commercial: "Commercial plot" };
+const FACING = { east: "East", west: "West", north: "North", south: "South", ne: "North-east", nw: "North-west", se: "South-east", sw: "South-west" };
+const FURNISHING = { unfurnished: "Unfurnished", semi: "Semi-furnished", full: "Fully furnished" };
+const TENANTS = { family: "Family", bachelors: "Bachelors", any: "Anyone" };
+const APPROVAL = { vmrda: "VMRDA", dtcp: "DTCP", rera: "RERA", panchayat: "Panchayat", other: "Other", unsure: "Not sure" };
+const BHKS = [1, 2, 3, 4, 5];
+const SQYD_PER_ACRE = 4840;
+/* How long a live listing stays up before the owner must confirm it (matches the database). */
+const LIFETIME_DAYS = (category, deal) => category === "house" && deal === "rent" ? 15 : category === "land" && deal === "sale" ? 60 : 30;
+const CLOSE_REASON = { rent: "rented", sale: "sold", lease: "leased", bnb: "withdrawn" };
+
+const isDirect = l => CONFIG.directContact.includes(l.category + "-" + l.deal);
+const $ = id => document.getElementById(id);
+const digits = s => String(s || "").replace(/\D/g, "");
+const DAY = 86400000;
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+function inp(tag, props) { const n = document.createElement(tag); Object.assign(n, props || {}); return n; }
+function fieldOf(label, control) { const w = el("label", "field"); w.append(el("span", "", label), control); return w; }
+function btnEl(text, cls, fn) { const b = el("button", cls, text); b.type = "button"; b.addEventListener("click", fn); return b; }
+function say(node, kind, text) { node.className = "msg " + kind; node.textContent = text; }
+let toastTimer;
+function toast(msg) {
+  const tt = $("toast");
+  tt.textContent = msg; tt.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { tt.hidden = true; }, 3600);
+}
+const ICONS = {
+  chat: '<path d="M4 20l1.3-3.9A8 8 0 1 1 8 19.1z"/>',
+  phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>',
+  pin: '<path d="M12 21s-7-6.1-7-11a7 7 0 0 1 14 0c0 4.9-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  share: '<path d="M12 3v12M7 8l5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>',
+  video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  heart: '<path d="M12 20s-7.5-4.6-9.2-9.3C1.6 7.3 4 4 7.4 4c2 0 3.5 1.1 4.6 2.7C13.1 5.1 14.6 4 16.6 4 20 4 22.4 7.3 21.2 10.7 19.5 15.4 12 20 12 20z"/>',
+  filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8M13.7 21a2 2 0 0 1-3.4 0"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'
+};
+function icon(name) {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  n.setAttribute("viewBox", "0 0 24 24"); n.setAttribute("aria-hidden", "true"); n.setAttribute("class", "ico");
+  n.innerHTML = ICONS[name];
+  return n;
+}
+function waLink(number, message) {
+  let n = digits(number);
+  if (n.length === 10) n = "91" + n;
+  return "https://wa.me/" + n + "?text=" + encodeURIComponent(message);
+}
+function youtubeId(v) {
+  if (!v) return "";
+  const m = String(v).match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})/);
+  if (m) return m[1];
+  return /^[A-Za-z0-9_-]{11}$/.test(v.trim()) ? v.trim() : "";
+}
+const isUploadedVideo = v => /^https:\/\/\S+\/storage\/v1\/object\/public\/videos\//.test(String(v || ""));
+/* Instagram reel or post link -> embed address, e.g. instagram.com/reel/ABC123/ */
+function instaEmbed(url) {
+  const m = String(url || "").match(/instagram\.com\/(?:[\w.]+\/)?(reels?|p|tv)\/([\w-]{5,40})/i);
+  if (!m) return "";
+  const kind = /^p$/i.test(m[1]) ? "p" : "reel";
+  return "https://www.instagram.com/" + kind + "/" + m[2] + "/embed/";
+}
+const hasVideo = l => !!(l && (instaEmbed(l.reel) || youtubeId(l.video) || isUploadedVideo(l.video)));
+
+/* ---- Usage counts (numbers only; see daily_stats in supabase/schema.sql) ---- */
+const counted = new Set();
+function track(kind, key) {
+  if (typeof sb === "undefined" || !sb) return;
+  const k = kind + ":" + (key || "");
+  if ((kind === "view" || kind === "visit") && counted.has(k)) return;
+  counted.add(k);
+  sb.rpc("track", { p_kind: kind, p_key: key || "" }).then(() => {}, () => {});
+}
+
+/* ---- Prices and details ---- */
+/* English text with {placeholders} filled in: what is stored in the database. */
+const en = (s, vars) => vars ? s.replace(/\{(\w+)\}/g, (m, k) => (vars[k] != null ? vars[k] : m)) : s;
+const trimNum = n => String(Math.round(n * 100) / 100);
+function inr(n) { return "₹" + Math.round(n).toLocaleString("en-IN"); }
+function shortInr(n, tr) {
+  if (n >= 1e7) return "₹" + trimNum(n / 1e7) + " " + tr("Crore");
+  if (n >= 1e5) return "₹" + trimNum(n / 1e5) + " " + tr("Lakh");
+  return inr(n);
+}
+/* english=true gives the text stored in the database (also read by the assistant). */
+function formatPrice(value, deal, unit, english) {
+  const tr = english ? en : t;
+  if (!(value > 0)) return "";
+  if (deal === "rent") return inr(value) + " " + tr("/ month");
+  if (deal === "bnb") return inr(value) + " " + tr("/ night");
+  if (deal === "lease") return unit === "month" ? inr(value) + " " + tr("/ month") : shortInr(value, tr) + " " + tr("lease");
+  return shortInr(value, tr);
+}
+const priceOf = l => l.priceValue ? formatPrice(l.priceValue, l.deal, (l.specs || {}).price_unit) : (l.price || t("Price on request"));
+function composeDetails(category, deal, sp, english) {
+  const tr = english ? en : t;
+  sp = sp || {};
+  const parts = [];
+  if (category === "house") {
+    if (sp.bhk) parts.push(sp.bhk >= 5 ? "5+ BHK" : sp.bhk + " BHK");
+    if (sp.kind && HOUSE_KINDS[sp.kind]) parts.push(tr(HOUSE_KINDS[sp.kind]));
+    if (sp.sqft) parts.push(Number(sp.sqft).toLocaleString("en-IN") + " " + tr("sq ft"));
+    if (sp.facing && FACING[sp.facing]) parts.push(tr("{dir} facing", { dir: tr(FACING[sp.facing]) }));
+    if (sp.furnishing && FURNISHING[sp.furnishing]) parts.push(tr(FURNISHING[sp.furnishing]));
+    if (deal === "rent" && sp.tenants && sp.tenants !== "any" && TENANTS[sp.tenants]) parts.push(tr("For {who}", { who: tr(TENANTS[sp.tenants]).toLowerCase() }));
+    if (deal === "bnb" && sp.guests) parts.push(tr("Sleeps {n}", { n: sp.guests }));
+  } else {
+    if (sp.kind && LAND_KINDS[sp.kind]) parts.push(tr(LAND_KINDS[sp.kind]));
+    if (sp.size) parts.push(sp.size_unit === "acre" ? trimNum(sp.size) + " " + tr("acres") : Number(sp.size).toLocaleString("en-IN") + " " + tr("sq yd"));
+    if (sp.facing && FACING[sp.facing]) parts.push(tr("{dir} facing", { dir: tr(FACING[sp.facing]) }));
+    if (sp.approval && APPROVAL[sp.approval] && sp.approval !== "unsure" && sp.approval !== "other") parts.push(tr("{body} approved", { body: APPROVAL[sp.approval] }));
+  }
+  if (sp.extra) parts.push(String(sp.extra));
+  return parts.join(" · ");
+}
+const detailsOf = l => l.specs && Object.keys(l.specs).length ? composeDetails(l.category, l.deal, l.specs) : (l.details || "");
+const dealLabel = l => t(CATS[l.category].one) + " · " + t(DEALS[l.deal].label);
+
+/* ---- Google Sheet (CSV) reading ---- */
+function parseCsv(text) {
+  const rows = []; let row = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+      else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
+    else if (c !== "\r") cell += c;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+function rowsToListings(rows) {
+  if (!rows.length) return [];
+  const head = rows[0].map(h => h.trim().toLowerCase().replace(/[\s_]+/g, ""));
+  const out = [];
+  for (const r of rows.slice(1)) {
+    const o = {};
+    head.forEach((h, i) => { o[h] = (r[i] || "").trim(); });
+    const category = (o.category || "").toLowerCase();
+    const deal = (o.deal || "").toLowerCase();
+    const lat = parseFloat(o.lat), lng = parseFloat(o.lng);
+    const status = (o.status || "active").toLowerCase();
+    if (!CATS[category] || !CATS[category].deals.includes(deal) || !isFinite(lat) || !isFinite(lng) || status !== "active" || !o.id) continue;
+    out.push({
+      id: o.id, category, deal, title: o.title || CATS[category].one, area: o.area || "", lat, lng,
+      price: o.price || "", details: o.details || "", description: o.description || "",
+      video: o.video || "", specs: {}, priceValue: null,
+      photos: (o.photos || "").split(/[\s|]+/).filter(u => /^https:\/\//.test(u)),
+      // Owner details are kept only for direct-contact listings, even if someone types them elsewhere.
+      ownerName: isDirect({ category, deal }) ? (o.ownername || "") : "",
+      ownerPhone: isDirect({ category, deal }) ? (o.ownerphone || "") : ""
+    });
+  }
+  return out;
+}
+
+/* ---- State ---- */
+let listings = [];
+let category = "house";
+let dealFilter = "all";
+let selectedId = null;
+let map = null, layer = null;
+const markers = new Map();
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("landsnlords." + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("landsnlords." + k, JSON.stringify(v)); } catch (e) {} }
+};
+
+/* ---- Filters (per category; kept on this device) ---- */
+const emptyFilters = () => ({
+  house: { price: {}, kinds: [], bhk: [], furnishing: [], tenants: [], facing: [], sqftMin: "", sqftMax: "", guests: "", verified: false, video: false, recent: 0 },
+  land: { price: {}, kinds: [], facing: [], approval: [], sizeMin: "", sizeMax: "", verified: false, video: false, recent: 0 }
+});
+let filters = Object.assign(emptyFilters(), store.get("filters", {}));
+const num = v => { const n = parseFloat(String(v).replace(/[^\d.]/g, "")); return isFinite(n) ? n : null; };
+function landSqyd(sp) { return sp.size ? (sp.size_unit === "acre" ? sp.size * SQYD_PER_ACRE : sp.size) : null; }
+function matchesFilters(l, f) {
+  f = f || filters[l.category];
+  const sp = l.specs || {};
+  if (f.verified && !l.verified) return false;
+  if (f.video && !hasVideo(l)) return false;
+  if (f.recent && (!l.listed || Date.now() - new Date(l.listed) > f.recent * DAY)) return false;
+  const p = f.price[l.deal];
+  if (p && (num(p.min) || num(p.max))) {
+    if (!l.priceValue) return false;
+    if (num(p.min) && l.priceValue < num(p.min)) return false;
+    if (num(p.max) && l.priceValue > num(p.max)) return false;
+  }
+  if (f.kinds.length && !f.kinds.includes(sp.kind)) return false;
+  if (f.facing.length && !f.facing.includes(sp.facing)) return false;
+  if (l.category === "house") {
+    if (f.bhk.length && !f.bhk.some(b => b === 5 ? sp.bhk >= 5 : sp.bhk === b)) return false;
+    if (f.furnishing.length && l.deal !== "sale" && !f.furnishing.includes(sp.furnishing)) return false;
+    if (f.tenants.length && l.deal === "rent" && !(f.tenants.includes(sp.tenants) || sp.tenants === "any")) return false;
+    if (num(f.sqftMin) && !(sp.sqft >= num(f.sqftMin))) return false;
+    if (num(f.sqftMax) && !(sp.sqft <= num(f.sqftMax))) return false;
+    if (num(f.guests) && l.deal === "bnb" && !(sp.guests >= num(f.guests))) return false;
+  } else {
+    if (f.approval.length && !f.approval.includes(sp.approval)) return false;
+    const yd = landSqyd(sp);
+    if (num(f.sizeMin) && !(yd >= num(f.sizeMin))) return false;
+    if (num(f.sizeMax) && !(yd <= num(f.sizeMax))) return false;
+  }
+  return true;
+}
+function activeFilterCount(cat) {
+  const f = filters[cat || category];
+  let n = 0;
+  Object.values(f.price).forEach(p => { if (num(p.min) || num(p.max)) n++; });
+  ["kinds", "bhk", "furnishing", "tenants", "facing", "approval"].forEach(k => { if (f[k] && f[k].length) n++; });
+  ["sqftMin", "sqftMax", "sizeMin", "sizeMax", "guests"].forEach(k => { if (num(f[k])) n++; });
+  if (f.verified) n++; if (f.video) n++; if (f.recent) n++;
+  return n;
+}
+const isExpired = l => l.expiresAt && new Date(l.expiresAt) <= Date.now();
+const inCat = () => listings.filter(l => l.category === category && !isExpired(l));
+const visible = () => inCat().filter(l => (dealFilter === "all" || l.deal === dealFilter) && matchesFilters(l));
+
+/* ---- Brand and static text ---- */
+function applyStaticText() {
+  $("brandName").textContent = CONFIG.appName;
+  $("brandTag").textContent = t(CONFIG.tagline);
+  document.title = CONFIG.appName;
+  document.documentElement.lang = LANG;
+  $("q").placeholder = t("Search an area or city");
+  $("q").setAttribute("aria-label", t("Search an area or city"));
+  $("searchBtn").textContent = t("Search");
+  $("loadingText").textContent = t("Loading listings");
+  $("brandBtn").title = t("About");
+  $("seg").setAttribute("aria-label", t("Houses or lands"));
+  $("chips").setAttribute("aria-label", t("Filter listings"));
+  $("listBtn").setAttribute("aria-label", t("Show listings as a list")); $("listBtn").title = t("List");
+  $("layerBtn").setAttribute("aria-label", t("Switch between satellite and street map")); $("layerBtn").textContent = t("Map");
+  $("zoomIn").setAttribute("aria-label", t("Zoom in")); $("zoomOut").setAttribute("aria-label", t("Zoom out"));
+  $("locate").setAttribute("aria-label", t("Show my location"));
+  $("settingsBtn").setAttribute("aria-label", t("Settings")); $("settingsBtn").title = t("Settings");
+  $("postBtn").textContent = t("+ Post property");
+  $("chatBtnText").textContent = t("Ask us");
+  $("chatBtn").setAttribute("aria-label", t("Chat with us, replies instantly"));
+  $("chatLive").textContent = t("Replies instantly");
+  $("chatInput").placeholder = t("Type your question"); $("chatInput").setAttribute("aria-label", t("Your message"));
+  $("chatSend").setAttribute("aria-label", t("Send")); $("chatClose").setAttribute("aria-label", t("Close chat"));
+  $("panelClose").setAttribute("aria-label", t("Close"));
+  $("viewerClose").setAttribute("aria-label", t("Close photos"));
+  $("viewerPrev").setAttribute("aria-label", t("Previous photo")); $("viewerNext").setAttribute("aria-label", t("Next photo"));
+}
+
+/* ---- Chips ---- */
+function renderChips() {
+  const seg = $("seg");
+  seg.textContent = "";
+  Object.keys(CATS).forEach(key => {
+    const b = el("button", "", t(CATS[key].label));
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(category === key));
+    b.addEventListener("click", () => {
+      if (category === key) return;
+      category = key; dealFilter = "all";
+      closeSheet(); renderChips(); renderPins(); afterFilter();
+    });
+    seg.append(b);
+  });
+  const box = $("chips");
+  box.textContent = "";
+  const pool = inCat().filter(l => matchesFilters(l));
+  [["all", "All"]].concat(CATS[category].deals.map(d => [d, DEALS[d].chip])).forEach(([key, label]) => {
+    const n = key === "all" ? pool.length : pool.filter(l => l.deal === key).length;
+    const b = el("button", "chip");
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(dealFilter === key));
+    if (key !== "all") b.append(el("span", "dot " + key));
+    b.append(el("span", "", t(label)), el("span", "n", String(n)));
+    b.addEventListener("click", () => { dealFilter = key; closeSheet(); renderChips(); renderPins(); afterFilter(); });
+    box.append(b);
+  });
+  const fc = activeFilterCount();
+  const fb = el("button", "chip filt");
+  fb.type = "button"; fb.id = "filterBtn";
+  fb.setAttribute("aria-pressed", String(fc > 0));
+  fb.append(icon("filter"), el("span", "", t("Filters")));
+  if (fc) fb.append(el("span", "n", String(fc)));
+  fb.addEventListener("click", viewFilters);
+  box.append(fb);
+}
+function refreshAll() { closeSheet(); renderChips(); renderPins(); }
+
+/* ---- Filters panel ---- */
+function pillGroup(title, options, selected, onChange) {
+  const wrap = el("div", "fgroup");
+  wrap.append(el("span", "field-label", title));
+  const row = el("div", "pills");
+  Object.entries(options).forEach(([value, label]) => {
+    const v = isNaN(Number(value)) ? value : Number(value);
+    const b = btnEl(label, "pill-opt", () => {
+      const i = selected.indexOf(v);
+      if (i >= 0) selected.splice(i, 1); else selected.push(v);
+      b.setAttribute("aria-pressed", String(selected.includes(v)));
+      onChange();
+    });
+    b.setAttribute("aria-pressed", String(selected.includes(v)));
+    row.append(b);
+  });
+  wrap.append(row);
+  return wrap;
+}
+function rangeRow(title, f, minKey, maxKey, unit, onChange) {
+  const wrap = el("div", "fgroup");
+  wrap.append(el("span", "field-label", title + (unit ? " (" + unit + ")" : "")));
+  const r = el("div", "two");
+  const mk = (key, ph) => {
+    const n = inp("input", { type: "text", inputMode: "numeric", value: f[key] || "", placeholder: ph });
+    n.addEventListener("input", () => { f[key] = n.value.replace(/[^\d.]/g, ""); onChange(); });
+    return n;
+  };
+  r.append(mk(minKey, t("Min")), mk(maxKey, t("Max")));
+  wrap.append(r);
+  return wrap;
+}
+function viewFilters() {
+  const f = filters[category];
+  const body = openPanel(t("Filters") + " · " + t(CATS[category].label));
+  const count = el("p", "msg soft");
+  const apply = btnEl("", "btn wa", () => { store.set("filters", filters); closePanel(); refreshAll(); afterFilter(); });
+  const update = () => {
+    const n = inCat().filter(l => (dealFilter === "all" || l.deal === dealFilter) && matchesFilters(l, f)).length;
+    apply.textContent = t("Show {n} listings", { n });
+    store.set("filters", filters);
+  };
+  // Price: by deal, because rent and sale prices are very different.
+  const deals = dealFilter === "all" ? CATS[category].deals : [dealFilter];
+  deals.forEach(d => {
+    f.price[d] = f.price[d] || {};
+    const unit = d === "rent" ? t("₹ per month") : d === "bnb" ? t("₹ per night") : "₹";
+    body.append(rangeRow(t("Price") + " · " + t(DEALS[d].chip), f.price[d], "min", "max", unit, update));
+  });
+  if (category === "house") {
+    body.append(pillGroup(t("BHK"), Object.fromEntries(BHKS.map(b => [b, b >= 5 ? "5+" : String(b)])), f.bhk, update));
+    body.append(pillGroup(t("Type"), mapLabels(HOUSE_KINDS), f.kinds, update));
+    body.append(rangeRow(t("Size"), f, "sqftMin", "sqftMax", t("sq ft"), update));
+    if (deals.some(d => d !== "sale")) body.append(pillGroup(t("Furnishing"), mapLabels(FURNISHING), f.furnishing, update));
+    if (deals.includes("rent")) body.append(pillGroup(t("Tenants (rent)"), mapLabels({ family: TENANTS.family, bachelors: TENANTS.bachelors }), f.tenants, update));
+    if (deals.includes("bnb")) {
+      const g = inp("input", { type: "number", min: 1, max: 30, value: f.guests || "", placeholder: t("Any") });
+      g.addEventListener("input", () => { f.guests = g.value; update(); });
+      body.append(fieldOf(t("Guests (BnB), at least"), g));
+    }
+  } else {
+    body.append(pillGroup(t("Type"), mapLabels(LAND_KINDS), f.kinds, update));
+    body.append(rangeRow(t("Size"), f, "sizeMin", "sizeMax", t("sq yd"), update));
+    body.append(pillGroup(t("Approval"), mapLabels({ vmrda: APPROVAL.vmrda, dtcp: APPROVAL.dtcp, rera: APPROVAL.rera, panchayat: APPROVAL.panchayat }), f.approval, update));
+  }
+  body.append(pillGroup(t("Facing"), mapLabels(FACING), f.facing, update));
+  const extras = el("div", "fgroup");
+  extras.append(el("span", "field-label", t("More")));
+  const xr = el("div", "pills");
+  const toggle = (label, key) => {
+    const b = btnEl(label, "pill-opt", () => { f[key] = !f[key]; b.setAttribute("aria-pressed", String(f[key])); update(); });
+    b.setAttribute("aria-pressed", String(!!f[key])); return b;
+  };
+  xr.append(toggle(t("Verified only"), "verified"), toggle(t("With video tour"), "video"));
+  [[7, t("Listed in last 7 days")], [30, t("Last 30 days")]].forEach(([d, label]) => {
+    const b = btnEl(label, "pill-opt", () => { f.recent = f.recent === d ? 0 : d; viewFilters(); });
+    b.setAttribute("aria-pressed", String(f.recent === d)); xr.append(b);
+  });
+  extras.append(xr);
+  body.append(extras, el("p", "msg soft", t("Listings without this detail are hidden while a filter is on.")));
+  const r = el("div", "row sticky-actions");
+  r.append(apply, btnEl(t("Reset"), "btn quiet", () => { filters[category] = emptyFilters()[category]; store.set("filters", filters); viewFilters(); }));
+  body.append(r, btnEl(t("Alert me when something matches"), "btn", () => viewAlert()));
+  update();
+}
+const mapLabels = obj => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, t(v)]));
+
+/* ---- Map ---- */
+function initMap() {
+  if (typeof L === "undefined") {
+    $("notice").textContent = t("The map could not load. Check your internet connection and reload.");
+    $("notice").hidden = false;
+    return;
+  }
+  map = L.map("map", { zoomControl: false, attributionControl: true }).setView([21.5, 80], 5); // opens on India, then flies in
+  map.attributionControl.setPrefix(false);
+  let tilesLoaded = 0;
+  const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 20, maxNativeZoom: 18,
+    attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics | Search &copy; OpenStreetMap"
+  });
+  sat.on("tileload", () => { tilesLoaded++; $("notice").hidden = true; });
+  sat.on("tileerror", () => {
+    if (!tilesLoaded) {
+      $("notice").textContent = t("Satellite imagery could not load here. Pins still work; the imagery appears once the app is hosted on its own link.");
+      $("notice").hidden = false;
+    }
+  });
+  // Place names and roads drawn over the imagery
+  const labels = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 20, maxNativeZoom: 18
+  });
+  // Street map, for people who prefer roads and names over imagery
+  const street = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 20, maxNativeZoom: 18, attribution: "Map &copy; Esri | Search &copy; OpenStreetMap"
+  });
+  let satOn = store.get("mapStyle", "satellite") !== "street";
+  const applyLayer = () => {
+    if (satOn) { map.removeLayer(street); sat.addTo(map); labels.addTo(map); }
+    else { map.removeLayer(sat); map.removeLayer(labels); street.addTo(map); }
+    $("layerBtn").textContent = satOn ? t("Map") : t("Sat");
+  };
+  applyLayer();
+  $("layerBtn").addEventListener("click", () => { satOn = !satOn; applyLayer(); });
+  // Nearby pins merge into a numbered bubble when zoomed out; tap it to zoom in.
+  layer = (typeof L.markerClusterGroup === "function"
+    ? L.markerClusterGroup({
+        maxClusterRadius: 46, showCoverageOnHover: false, spiderfyOnMaxZoom: true,
+        iconCreateFunction: c => L.divIcon({ className: "pin-wrap", html: '<div class="cluster"><b>' + c.getChildCount() + "</b></div>", iconSize: [42, 42] })
+      })
+    : L.layerGroup()).addTo(map);
+  map.on("click", e => { hideSuggest(); if (pickMode) { pickMode(e.latlng); return; } closeSheet(); });
+
+  $("zoomIn").addEventListener("click", () => map.zoomIn());
+  $("zoomOut").addEventListener("click", () => map.zoomOut());
+  $("locate").addEventListener("click", () => {
+    if (!navigator.geolocation) { toast(t("Location is not available on this device.")); return; }
+    navigator.geolocation.getCurrentPosition(pos => {
+      const p = [pos.coords.latitude, pos.coords.longitude];
+      showMe(p); watchMe(); map.setView(p, 15);
+    }, () => toast(t("Could not get your location. Allow location access and try again.")), { enableHighAccuracy: true, timeout: 10000 });
+  });
+}
+let meDot = null;
+function showMe(p) {
+  if (meDot) meDot.setLatLng(p);
+  else meDot = L.circleMarker(p, { radius: 8, color: "#fff", weight: 3, fillColor: "#00b7f0", fillOpacity: 1, interactive: false }).addTo(map);
+}
+/* Keeps the visitor's dot moving as they move, like a navigation app. */
+let watching = false;
+function watchMe() {
+  if (watching || !navigator.geolocation) return;
+  watching = true;
+  navigator.geolocation.watchPosition(pos => showMe([pos.coords.latitude, pos.coords.longitude]), () => {}, { enableHighAccuracy: true, maximumAge: 10000 });
+}
+function km(a, b) {
+  const r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLng = (b[1] - a[1]) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLng / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+function flyTo(center, zoom) {
+  const calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (calm) map.setView(center, zoom);
+  else map.flyTo(center, zoom, { duration: CONFIG.introSeconds });
+}
+/* Opening: detect where the visitor is standing and fly there. */
+function intro() {
+  if (!map) return;
+  const toListings = () => {
+    const shown = visible();
+    if (!shown.length) { flyTo(CONFIG.startCenter, CONFIG.startZoom); return; }
+    const b = L.latLngBounds(shown.map(l => [l.lat, l.lng])).pad(0.25);
+    flyTo(b.getCenter(), Math.min(map.getBoundsZoom(b), 14));
+  };
+  if (!navigator.geolocation) { toListings(); return; }
+  let settled = false;
+  const timer = setTimeout(() => { if (!settled) { settled = true; toListings(); } }, 5000);
+  navigator.geolocation.getCurrentPosition(pos => {
+    settled = true; clearTimeout(timer);
+    const p = [pos.coords.latitude, pos.coords.longitude];
+    showMe(p); watchMe();
+    flyTo(p, 14);
+    if (!listings.some(l => km(p, [l.lat, l.lng]) <= CONFIG.serviceRadiusKm)) toast(t("No listings near you yet. Search another area, or post the first one here."));
+  }, () => { if (!settled) { settled = true; clearTimeout(timer); toListings(); } },
+  { enableHighAccuracy: false, timeout: 20000, maximumAge: 300000 });
+}
+/* Search: first our own listing areas, then any place in India. */
+async function runSearch(q) {
+  if (!q || !map) return;
+  track("search", q);
+  const ql = q.toLowerCase();
+  const local = visible().filter(l => l.area.toLowerCase().includes(ql));
+  if (local.length) {
+    map.flyToBounds(L.latLngBounds(local.map(l => [l.lat, l.lng])), { padding: [60, 60], maxZoom: 15, duration: 1.2 });
+    return;
+  }
+  try {
+    const res = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q=" + encodeURIComponent(q));
+    const hits = await res.json();
+    if (!hits.length) { toast(t("No place found for \"{q}\".", { q })); return; }
+    map.flyTo([parseFloat(hits[0].lat), parseFloat(hits[0].lon)], 14, { duration: 1.5 });
+  } catch (e) {
+    toast(t("Search is not available right now. Move the map by hand instead."));
+  }
+}
+/* Suggestions while typing: our own listing areas first, then places in India. */
+let suggestTimer = null, suggestSeq = 0;
+function hideSuggest() { $("suggest").hidden = true; $("suggest").textContent = ""; }
+function placeLabel(pr) {
+  const parts = [];
+  [pr.city, pr.county, pr.state].forEach(x => { if (x && x !== pr.name && !parts.includes(x)) parts.push(x); });
+  return parts.join(", ");
+}
+function showSuggest(items) {
+  const box = $("suggest");
+  box.textContent = "";
+  items.slice(0, 6).forEach(it => {
+    const b = el("button", "", it.title);
+    b.type = "button";
+    if (it.sub) b.append(el("small", "", it.sub));
+    b.addEventListener("click", () => { $("q").value = it.title; hideSuggest(); $("q").blur(); track("search", it.title); it.go(); });
+    box.append(b);
+  });
+  box.hidden = !items.length;
+}
+function localMatches(ql) {
+  const seen = new Map();
+  visible().forEach(l => { if (l.area.toLowerCase().includes(ql)) { if (!seen.has(l.area)) seen.set(l.area, []); seen.get(l.area).push(l); } });
+  return Array.from(seen, ([area, ls]) => ({
+    title: area, sub: ls.length === 1 ? t("1 listing") : t("{n} listings", { n: ls.length }),
+    go: () => map.flyToBounds(L.latLngBounds(ls.map(l => [l.lat, l.lng])), { padding: [60, 60], maxZoom: 15, duration: 1.2 })
+  }));
+}
+function onType() {
+  clearTimeout(suggestTimer);
+  const q = $("q").value.trim();
+  if (q.length < 3 || !map) { hideSuggest(); return; }
+  const mine = localMatches(q.toLowerCase());
+  showSuggest(mine);
+  suggestTimer = setTimeout(async () => {
+    const seq = ++suggestSeq;
+    try {
+      const res = await fetch("https://photon.komoot.io/api/?limit=6&lang=en&bbox=68,6,97.5,37.5&q=" + encodeURIComponent(q));
+      const data = await res.json();
+      if (seq !== suggestSeq || $("q").value.trim() !== q) return;
+      const places = (data.features || []).filter(f => f.properties && f.properties.name && (f.properties.countrycode || "IN") === "IN").map(f => ({
+        title: f.properties.name, sub: placeLabel(f.properties),
+        go: () => map.flyTo([f.geometry.coordinates[1], f.geometry.coordinates[0]], 14, { duration: 1.5 })
+      }));
+      showSuggest(mine.concat(places));
+    } catch (e) { /* suggestions are optional; the Search button still works */ }
+  }, 350);
+}
+/* After a filter change: if nothing of that kind is on screen, move to the nearest ones. */
+function afterFilter() {
+  const shown = visible();
+  if (!shown.length) { toast(activeFilterCount() ? t("Nothing matches your filters. Change them, or tap Filters > Alert me.") : t("No listings in this category yet.")); return; }
+  if (!map) return;
+  const view = map.getBounds();
+  if (!shown.some(l => view.contains([l.lat, l.lng]))) {
+    map.flyToBounds(L.latLngBounds(shown.map(l => [l.lat, l.lng])), { padding: [50, 50], maxZoom: 14, duration: 1 });
+    toast(t("None in this area. Showing the nearest ones."));
+  }
+}
+function pinIcon(l, on) {
+  return L.divIcon({
+    className: "pin-wrap",
+    html: '<div class="pin ' + l.deal + (on ? " on" : "") + '"><b>' + DEALS[l.deal].letter + "</b></div>",
+    iconSize: [30, 30], iconAnchor: [15, 36]
+  });
+}
+function renderPins() {
+  if (!map) return;
+  layer.clearLayers(); markers.clear();
+  visible().forEach(l => {
+    const m = L.marker([l.lat, l.lng], { icon: pinIcon(l, l.id === selectedId), title: shownText(l, l.title) + ", " + shownText(l, l.area), keyboard: true });
+    m.on("click", ev => { L.DomEvent.stopPropagation(ev); openListing(l.id); });
+    if (l.id === selectedId) m.setZIndexOffset(1000);
+    m.addTo(layer); markers.set(l.id, m);
+  });
+}
+/* Highlight one pin without rebuilding the others. */
+let areaCircle = null;
+function setSelected(id) {
+  const prev = selectedId;
+  selectedId = id;
+  if (areaCircle) { areaCircle.remove(); areaCircle = null; }
+  const sel = id != null && listings.find(x => x.id === id);
+  // Sale and BnB pins are shown about 300 m from the real spot, so mark the general area.
+  if (map && sel && !isDirect(sel) && !sel.sample)
+    areaCircle = L.circle([sel.lat, sel.lng], { radius: 400, color: "#f4b740", weight: 2, dashArray: "6 6", fillColor: "#f4b740", fillOpacity: .12, interactive: false }).addTo(map);
+  [prev, id].forEach(k => {
+    if (k == null) return;
+    const m = markers.get(k), l = listings.find(x => x.id === k);
+    if (m && l) { m.setIcon(pinIcon(l, k === selectedId)); m.setZIndexOffset(k === selectedId ? 1000 : 0); }
+  });
+}
+/* Open a listing and zoom in far enough that its pin is out of any cluster. */
+function focusListing(id) {
+  const l = listings.find(x => x.id === id);
+  if (!l) { toast(t("This listing is not on the map yet.")); return; }
+  openListing(id);
+  if (map) map.setView([l.lat, l.lng], Math.max(map.getZoom(), 16));
+}
+
+/* ---- Buttons used on listings ---- */
+function waButton(label, number, message, onTap) {
+  const a = el("a", "btn wa");
+  a.append(icon("chat"), document.createTextNode(label));
+  if (!digits(number)) {
+    a.href = "#";
+    a.addEventListener("click", ev => { ev.preventDefault(); if (message()) toast(t("Add your WhatsApp number in the settings to switch this on.")); });
+    return a;
+  }
+  a.href = waLink(number, ""); a.target = "_blank"; a.rel = "noopener";
+  a.addEventListener("click", ev => { const m = message(); if (!m) { ev.preventDefault(); return; } a.href = waLink(number, m); if (onTap) onTap(); });
+  return a;
+}
+function callButton(label, number, onTap) {
+  const a = el("a", "btn");
+  a.append(icon("phone"), document.createTextNode(label));
+  if (digits(number)) { a.href = "tel:" + (/^\s*\+/.test(number) ? "+" : "") + digits(number); if (onTap) a.addEventListener("click", onTap); }
+  else { a.href = "#"; a.addEventListener("click", ev => { ev.preventDefault(); toast(t("Add your phone number in the settings to switch this on.")); }); }
+  return a;
+}
+function verifiedBadge() {
+  const b = el("span", "badge verified");
+  b.append(icon("check"), document.createTextNode(t("Verified")));
+  b.title = t("Documents checked by {app}", { app: CONFIG.appName });
+  return b;
+}
+
+/* Saved listings, kept on this device only. */
+let saved = new Set(store.get("saved", []));
+function toggleSaved(id) {
+  if (saved.has(id)) saved.delete(id); else saved.add(id);
+  store.set("saved", Array.from(saved));
+  return saved.has(id);
+}
+function saveButton(l) {
+  const b = el("button", "save"); b.type = "button";
+  const sync = () => { const on = saved.has(l.id); b.setAttribute("aria-pressed", String(on)); b.setAttribute("aria-label", on ? t("Remove from saved") : t("Save this listing")); b.title = on ? t("Saved") : t("Save"); };
+  b.append(icon("heart")); sync();
+  b.addEventListener("click", ev => { ev.stopPropagation(); toast(toggleSaved(l.id) ? t("Saved. Find it under List > Saved.") : t("Removed from saved.")); sync(); });
+  return b;
+}
+const isNew = l => l.listed && Date.now() - new Date(l.listed) < 7 * DAY;
+const dateFmt = (d, opts) => new Date(d).toLocaleDateString(LOCALE, opts || { day: "numeric", month: "short", year: "numeric" });
+function ageText(iso) {
+  if (!iso) return "";
+  const d = Math.floor((Date.now() - new Date(iso)) / DAY);
+  if (!(d >= 0)) return "";
+  if (d === 0) return t("Listed today");
+  if (d === 1) return t("Listed yesterday");
+  if (d < 30) return t("Listed {n} days ago", { n: d });
+  return t("Listed {date}", { date: dateFmt(iso, { month: "short", year: "numeric" }) });
+}
+
+/* Commission guard: a phone number, email or WhatsApp link typed into the text of a
+   sale or BnB listing would let people skip us. It is refused when posting and hidden
+   on screen in case one slips through. */
+const CONTACT_RE = /(?:\+?\d[\d\s().-]{8,}\d)|(?:[\w.+-]+@[\w-]+(?:\.[\w-]+)+)|(?:wa\.me\/\S*)/gi;
+const isContact = m => /@|wa\.me/i.test(m) || digits(m).length >= 10;
+const findContacts = text => (String(text || "").match(CONTACT_RE) || []).filter(isContact);
+const hideContacts = text => String(text || "").replace(CONTACT_RE, m => isContact(m) ? "•••" : m);
+const shownText = (l, s) => isDirect(l) ? (s || "") : hideContacts(s);
+
+/* ---- Video players ---- */
+function reelPlayer(url, title) {
+  const box = el("div", "insta");
+  const f = el("iframe");
+  f.src = instaEmbed(url); f.title = t("Video tour of {title}", { title }); f.loading = "lazy";
+  f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen"; f.allowFullscreen = true;
+  f.setAttribute("scrolling", "no");
+  box.append(f);
+  return box;
+}
+function videoPlayer(src, title) {
+  const box = el("div", "video");
+  const v = el("video");
+  v.src = src; v.controls = true; v.preload = "metadata"; v.playsInline = true;
+  v.setAttribute("playsinline", ""); v.setAttribute("aria-label", t("Video tour of {title}", { title }));
+  box.append(v);
+  return box;
+}
+
+/* ---- Listing card ---- */
+function openListing(id) {
+  const l = listings.find(x => x.id === id);
+  if (!l) return;
+  if (category !== l.category || (dealFilter !== "all" && dealFilter !== l.deal) || !matchesFilters(l)) {
+    category = l.category; dealFilter = "all";
+    if (!matchesFilters(l)) { filters[l.category] = emptyFilters()[l.category]; store.set("filters", filters); }
+    renderChips(); selectedId = null; renderPins(); setSelected(id);
+  } else setSelected(id);
+  if (map) map.panTo([l.lat, l.lng]);
+  try { history.replaceState(null, "", "#" + encodeURIComponent(id)); } catch (e) {}
+  track("view", l.id);
+
+  const s = $("sheet");
+  s.textContent = "";
+  s.scrollTop = 0;
+
+  const head = el("div", "sheet-head");
+  const hl = el("div");
+  const badges = el("div", "badges");
+  badges.append(el("span", "badge " + l.deal, dealLabel(l)), el("span", "badge", l.id));
+  if (l.verified) badges.append(verifiedBadge());
+  if (hasVideo(l)) badges.append(el("span", "badge vid", "▶ " + t("Video tour")));
+  if (isNew(l)) badges.append(el("span", "badge new", t("New")));
+  if (l.sample) badges.append(el("span", "badge sample", t("Sample listing")));
+  const age = ageText(l.listed);
+  hl.append(badges, el("h2", "", shownText(l, l.title)), el("p", "where", shownText(l, l.area)));
+  const approx = !isDirect(l) && !l.sample;
+  if (age || approx) hl.append(el("p", "age", [age, approx ? t("Approximate location") : ""].filter(Boolean).join(" · ")));
+  const x = el("button", "close", "×");
+  x.type = "button"; x.setAttribute("aria-label", t("Close"));
+  x.addEventListener("click", closeSheet);
+  const acts = el("div", "head-acts");
+  acts.append(saveButton(l), x);
+  head.append(hl, acts);
+  s.append(head);
+
+  // Video tour first: it answers most questions before anyone travels for a visit.
+  const vid = youtubeId(l.video);
+  if (instaEmbed(l.reel)) {
+    s.append(reelPlayer(l.reel, l.title));
+    const a = el("a", "video-link", t("Watch on Instagram")); a.href = l.reel; a.target = "_blank"; a.rel = "noopener";
+    s.append(a);
+  } else if (isUploadedVideo(l.video)) s.append(videoPlayer(l.video, l.title));
+  else if (vid) {
+    const box = el("div", "video");
+    const f = el("iframe");
+    f.src = "https://www.youtube-nocookie.com/embed/" + vid;
+    f.title = t("Video tour of {title}", { title: l.title });
+    f.loading = "lazy";
+    f.allow = "accelerometer; encrypted-media; picture-in-picture; fullscreen";
+    f.allowFullscreen = true;
+    box.append(f);
+    s.append(box);
+  }
+
+  if (l.photos && l.photos.length) {
+    const ph = el("div", "photos");
+    l.photos.forEach((u, i) => {
+      const b = el("button", "photo"); b.type = "button"; b.setAttribute("aria-label", t("Open photo {i} of {n}", { i: i + 1, n: l.photos.length }));
+      const im = el("img"); im.src = u; im.alt = l.title + " " + (i + 1); im.loading = "lazy";
+      b.append(im); b.addEventListener("click", () => openViewer(l.photos, i));
+      ph.append(b);
+    });
+    s.append(ph);
+  }
+
+  const money = el("div");
+  money.append(el("div", "price", priceOf(l)));
+  const det = detailsOf(l);
+  if (det) money.append(el("p", "facts", shownText(l, det)));
+  s.append(money);
+  if (l.description) s.append(el("p", "desc", shownText(l, l.description)));
+
+  const c = el("div", "contact");
+  const btns = el("div", "btns");
+  const showOwner = isDirect(l) && digits(l.ownerPhone);
+  const tapped = () => track("contact", l.id);
+  if (showOwner) {
+    // Rent and lease: the owner's own number.
+    const who = el("div", "owner");
+    const av = el("span", "avatar", (l.ownerName || "O").trim().charAt(0).toUpperCase());
+    const tx = el("div");
+    tx.append(el("span", "owner-label", t("Owner")), el("strong", "", l.ownerName || t("Owner")), el("span", "num", l.ownerPhone));
+    who.append(av, tx);
+    c.append(who);
+    btns.append(
+      waButton(t("WhatsApp"), l.ownerPhone, () => "Hi, I saw your " + l.title + " in " + l.area + " (" + l.id + ") on " + CONFIG.appName + ". Is it still available?", tapped),
+      callButton(t("Call"), l.ownerPhone, tapped));
+  } else {
+    // Sale and BnB (and any listing without an owner number): enquiries come to us.
+    // The owner's name and number are never sent to the visitor's browser.
+    const stay = l.deal === "bnb";
+    const base = "Hi, I'm interested in " + l.id + ": " + l.title + ", " + l.area + (l.price ? " (" + l.price + ")" : "") + ".";
+    let fIn, fOut, fGuests;
+    if (stay) {
+      const form = el("div", "stay");
+      const field = (fid, label, type) => {
+        const lab = el("label", "", label), n = el("input");
+        n.type = type; n.id = fid; lab.append(n); form.append(lab); return n;
+      };
+      fIn = field("stayIn", t("Check-in"), "date");
+      fOut = field("stayOut", t("Check-out"), "date");
+      fGuests = field("stayGuests", t("Guests"), "number");
+      const today = new Date(); today.setMinutes(today.getMinutes() - today.getTimezoneOffset());
+      fIn.min = fOut.min = today.toISOString().slice(0, 10);
+      fIn.addEventListener("change", () => { fOut.min = fIn.value || fIn.min; if (fOut.value && fOut.value <= fIn.value) fOut.value = ""; });
+      fGuests.min = "1"; fGuests.max = "30"; fGuests.value = "2";
+      c.append(form);
+    }
+    const message = () => {
+      if (!stay) return base + " Please share more details.";
+      if (!fIn.value || !fOut.value) { toast(t("Choose your check-in and check-out dates.")); return null; }
+      const nights = Math.round((new Date(fOut.value) - new Date(fIn.value)) / DAY);
+      if (!(nights > 0)) { toast(t("Check-out must be after check-in.")); return null; }
+      return base + " Booking request: " + fIn.value + " to " + fOut.value + " (" + nights + (nights === 1 ? " night" : " nights") + "), " + (parseInt(fGuests.value, 10) || 1) + " guests.";
+    };
+    btns.append(
+      waButton(t("WhatsApp"), CONFIG.whatsappNumber, message, tapped),
+      callButton(t("Call"), CONFIG.callNumber || CONFIG.whatsappNumber, tapped));
+    if (l.deal === "sale" && !l.sample && typeof sb !== "undefined" && sb) {
+      const bv = el("button", "btn visit"); bv.type = "button";
+      bv.append(icon("calendar"), document.createTextNode(t("Book a site visit")));
+      bv.addEventListener("click", () => viewBookVisit(l));
+      btns.append(bv);
+    }
+  }
+  if (chatReady()) {
+    const ask = el("button", "btn"); ask.type = "button";
+    ask.append(icon("chat"), document.createTextNode(t("Chat now")));
+    ask.addEventListener("click", () => openChat(l));
+    btns.append(ask);
+  }
+  if (showOwner) {
+    const dir = el("a", "btn");
+    dir.append(icon("pin"), document.createTextNode(t("Directions")));
+    dir.href = "https://www.google.com/maps/dir/?api=1&destination=" + l.lat + "," + l.lng;
+    dir.target = "_blank"; dir.rel = "noopener";
+    dir.addEventListener("click", tapped);
+    btns.append(dir);
+  }
+  const share = el("button", "btn quiet"); share.type = "button";
+  share.append(icon("share"), document.createTextNode(t("Share")));
+  share.addEventListener("click", () => viewShare(l));
+  btns.append(share);
+  c.append(btns);
+  if (!showOwner && CONFIG.reraNumber) c.append(el("p", "rera", t("AP RERA registered agent · Reg. No. {no}", { no: CONFIG.reraNumber })));
+  s.append(c);
+  s.hidden = false;
+}
+function closeSheet() {
+  if (selectedId === null) return;
+  setSelected(null);
+  $("sheet").hidden = true;
+  try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+}
+const listingUrl = l => location.origin + location.pathname + "#" + encodeURIComponent(l.id);
+function shareLink(l) {
+  const url = listingUrl(l);
+  const text = l.title + " · " + l.area + " · " + priceOf(l) + " | " + CONFIG.appName;
+  track("share", l.id);
+  if (navigator.share) { navigator.share({ title: CONFIG.appName, text, url }).catch(() => {}); return; }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text + " " + url).then(() => toast(t("Link copied.")), () => toast(url));
+  } else toast(url);
+}
+function openFromHash() {
+  let id = "";
+  try { id = decodeURIComponent(location.hash.slice(1)); } catch (e) {}
+  if (id && listings.some(l => l.id === id)) { openListing(id); return true; }
+  return false;
+}
+
+/* ---- Share as a picture (for WhatsApp status and Instagram) ---- */
+function loadImage(src) {
+  return new Promise(resolve => {
+    if (!src) { resolve(null); return; }
+    const im = new Image(); im.crossOrigin = "anonymous";
+    const done = v => { clearTimeout(tm); resolve(v); };
+    const tm = setTimeout(() => done(null), 8000);
+    im.onload = () => done(im); im.onerror = () => done(null);
+    im.src = src;
+  });
+}
+function wrapText(ctx, text, maxW, maxLines) {
+  const words = String(text).split(/\s+/); const lines = []; let line = "";
+  words.forEach(w => {
+    const test = line ? line + " " + w : w;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; } else line = test;
+  });
+  if (line) lines.push(line);
+  if (lines.length > maxLines) { lines.length = maxLines; lines[maxLines - 1] = lines[maxLines - 1].replace(/\s*\S*$/, "") + "…"; }
+  return lines;
+}
+async function shareCard(l) {
+  const W = 1080, H = 1350, c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const x = c.getContext("2d");
+  const font = (w, s) => w + " " + s + "px Sora, Inter, 'Noto Sans Telugu', 'Noto Sans Devanagari', sans-serif";
+  try { await document.fonts.ready; } catch (e) {}
+  const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, "#0f464d"); g.addColorStop(1, "#06262a");
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  // Header
+  x.strokeStyle = "#f4b740"; x.lineWidth = 7; x.lineCap = "round"; x.lineJoin = "round";
+  x.beginPath(); x.moveTo(64, 98); x.lineTo(104, 64); x.lineTo(144, 98); x.moveTo(76, 90); x.lineTo(76, 128); x.lineTo(132, 128); x.lineTo(132, 90); x.moveTo(58, 146); x.lineTo(150, 146); x.stroke();
+  x.fillStyle = "#eef6f6"; x.font = font(700, 46); x.fillText(CONFIG.appName, 176, 118);
+  // Photo
+  const img = await loadImage(l.photos && l.photos[0]);
+  const px = 48, py = 196, pw = W - 96, ph = 620;
+  x.save(); x.beginPath(); x.roundRect ? x.roundRect(px, py, pw, ph, 36) : x.rect(px, py, pw, ph); x.clip();
+  if (img) {
+    const r = Math.max(pw / img.width, ph / img.height), iw = img.width * r, ih = img.height * r;
+    x.drawImage(img, px + (pw - iw) / 2, py + (ph - ih) / 2, iw, ih);
+  } else {
+    const colors = { rent: "#16a34a", sale: "#e0393e", lease: "#2b7de9", bnb: "#8b45e0" };
+    x.fillStyle = colors[l.deal]; x.fillRect(px, py, pw, ph);
+    x.fillStyle = "rgba(255,255,255,.9)"; x.font = font(700, 220); x.textAlign = "center"; x.fillText(DEALS[l.deal].letter, W / 2, py + ph / 2 + 80); x.textAlign = "left";
+  }
+  x.restore();
+  // Deal pill on the photo
+  const pill = dealLabel(l);
+  x.font = font(700, 34); const pwid = x.measureText(pill).width + 56;
+  x.fillStyle = "#f4b740"; x.beginPath(); x.roundRect ? x.roundRect(px + 28, py + 28, pwid, 66, 33) : x.rect(px + 28, py + 28, pwid, 66); x.fill();
+  x.fillStyle = "#3a2700"; x.fillText(pill, px + 56, py + 73);
+  // Text
+  let y = py + ph + 96;
+  x.fillStyle = "#ffffff"; x.font = font(700, 76); x.fillText(priceOf(l), 64, y);
+  y += 72; x.font = font(600, 46);
+  wrapText(x, shownText(l, l.title), W - 128, 2).forEach(line => { x.fillText(line, 64, y); y += 58; });
+  x.fillStyle = "rgba(238,246,246,.78)"; x.font = font(400, 36);
+  wrapText(x, shownText(l, l.area), W - 128, 1).forEach(line => { x.fillText(line, 64, y); y += 48; });
+  const det = shownText(l, detailsOf(l));
+  if (det) wrapText(x, det, W - 128, 2).forEach(line => { x.fillText(line, 64, y); y += 46; });
+  // Footer
+  x.fillStyle = "rgba(255,255,255,.12)"; x.fillRect(0, H - 120, W, 120);
+  x.fillStyle = "#eef6f6"; x.font = font(600, 34);
+  const tags = [l.id, l.verified ? "✓ " + t("Verified") : "", hasVideo(l) ? "▶ " + t("Video tour") : ""].filter(Boolean).join("   ");
+  x.fillText(tags, 64, H - 66);
+  x.textAlign = "right"; x.fillStyle = "#f4b740"; x.font = font(700, 32);
+  x.fillText((location.host + location.pathname).replace(/\/$/, ""), W - 64, H - 66);
+  x.textAlign = "left";
+  return new Promise(r => c.toBlob(b => r(b), "image/jpeg", 0.9));
+}
+async function viewShare(l) {
+  const body = openPanel(t("Share"));
+  body.append(btnEl(t("Share link"), "btn wa", () => shareLink(l)));
+  body.append(el("p", "msg soft", t("Or share a picture of this listing, ready for WhatsApp status or Instagram.")));
+  const msg = el("p", "msg soft", t("Making the picture..."));
+  body.append(msg);
+  const blob = await shareCard(l);
+  if (!blob) { say(msg, "err", t("Could not make the picture on this device.")); return; }
+  msg.remove();
+  const url = URL.createObjectURL(blob);
+  const im = el("img", "share-preview"); im.src = url; im.alt = t("Picture of {id}", { id: l.id });
+  const file = new File([blob], "lands-n-lords-" + l.id + ".jpg", { type: "image/jpeg" });
+  const row = el("div", "row");
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    row.append(btnEl(t("Share picture"), "btn", () => { track("share", l.id); navigator.share({ files: [file], text: l.title + " · " + listingUrl(l) }).catch(() => {}); }));
+  }
+  const dl = el("a", "btn", t("Download picture")); dl.href = url; dl.download = file.name;
+  dl.addEventListener("click", () => track("share", l.id));
+  row.append(dl);
+  body.append(im, row);
+}
+
+/* ---- List of listings: nearest, newest, by price, or saved ---- */
+let listMode = "near";
+function listCard(l) {
+  const card = el("div", "lcard");
+  const open = el("button", "lcard-open"); open.type = "button";
+  const cover = el("div", "lcard-cover " + l.deal);
+  if (l.photos && l.photos[0]) { const im = el("img"); im.src = l.photos[0]; im.alt = ""; im.loading = "lazy"; cover.append(im); }
+  else cover.append(el("span", "", DEALS[l.deal].letter));
+  const txt = el("div", "lcard-text");
+  const tags = el("div", "lcard-tags");
+  tags.append(el("span", "badge " + l.deal, (l.category === "land" ? t("Land") + " · " : "") + t(DEALS[l.deal].label)));
+  if (l.verified) tags.append(verifiedBadge());
+  if (hasVideo(l)) tags.append(el("span", "badge vid", "▶ " + t("Video")));
+  if (isNew(l)) tags.append(el("span", "badge new", t("New")));
+  txt.append(tags, el("strong", "", shownText(l, l.title)), el("span", "lcard-area", shownText(l, l.area)));
+  const det = detailsOf(l);
+  if (det) txt.append(el("span", "lcard-area", shownText(l, det)));
+  txt.append(el("span", "lcard-price", priceOf(l)));
+  open.append(cover, txt);
+  open.addEventListener("click", () => { closePanel(); focusListing(l.id); });
+  card.append(open, saveButton(l));
+  return card;
+}
+function viewList(mode) {
+  if (typeof mode === "string") listMode = mode;
+  const kind = t(CATS[category].label);
+  const shown = visible();
+  const bounds = map ? map.getBounds() : null;
+  let items, title, note = "";
+  if (listMode === "saved") {
+    items = listings.filter(l => saved.has(l.id) && !isExpired(l));
+    title = t("Saved");
+  } else if (listMode === "near") {
+    items = bounds ? shown.filter(l => bounds.contains([l.lat, l.lng])) : shown;
+    title = t("{kind} in this area", { kind });
+    if (!items.length && shown.length) { items = shown; title = t("All {kind}", { kind }); note = t("None in the area on your screen, so here are all of them, nearest first."); }
+    if (map) {
+      const c = map.getCenter(), here = [c.lat, c.lng];
+      items = items.slice().sort((a, b) => km(here, [a.lat, a.lng]) - km(here, [b.lat, b.lng]));
+    }
+  } else if (listMode === "new") {
+    items = shown.slice().sort((a, b) => String(b.listed || "").localeCompare(String(a.listed || "")));
+    title = t("Newest {kind}", { kind });
+  } else {
+    const up = listMode === "cheap";
+    items = shown.slice().sort((a, b) => (a.priceValue == null) - (b.priceValue == null) || (up ? a.priceValue - b.priceValue : b.priceValue - a.priceValue));
+    title = up ? t("Lowest price first") : t("Highest price first");
+  }
+  const body = openPanel(title + " (" + items.length + ")");
+  const tabs = el("div", "tabs");
+  const savedCount = listings.filter(l => saved.has(l.id)).length;
+  [["near", t("Nearest")], ["new", t("Newest")], ["cheap", t("Price ↑")], ["dear", t("Price ↓")], ["saved", t("Saved") + (savedCount ? " · " + savedCount : "")]].forEach(([k, label]) => {
+    const b = btnEl(label, "tab", () => viewList(k));
+    b.setAttribute("aria-pressed", String(listMode === k));
+    tabs.append(b);
+  });
+  const fb = btnEl(t("Filters") + (activeFilterCount() ? " · " + activeFilterCount() : ""), "tab vf", viewFilters);
+  fb.prepend(icon("filter"));
+  fb.setAttribute("aria-pressed", String(activeFilterCount() > 0));
+  tabs.append(fb);
+  body.append(tabs);
+  if (note) body.append(el("p", "msg soft", note));
+  if (!items.length) {
+    body.append(el("p", "msg soft", listMode === "saved" ? t("Tap the heart on any listing to save it here.") : activeFilterCount() ? t("Nothing matches your filters.") : t("No listings in this category yet.")));
+  }
+  items.forEach(l => body.append(listCard(l)));
+  if (listMode !== "saved") {
+    const al = btnEl("", "btn alert-me", () => viewAlert());
+    al.append(icon("bell"), document.createTextNode(t("Didn't find it? Alert me when something comes up")));
+    body.append(al);
+  }
+}
+
+/* ---- Full-screen photo viewer ---- */
+let viewerUrls = [], viewerAt = 0, viewerFrom = null;
+function showViewerPhoto() {
+  $("viewerImg").src = viewerUrls[viewerAt];
+  $("viewerImg").alt = t("Photo {i} of {n}", { i: viewerAt + 1, n: viewerUrls.length });
+  $("viewerN").textContent = viewerUrls.length > 1 ? (viewerAt + 1) + " / " + viewerUrls.length : "";
+  $("viewerPrev").hidden = $("viewerNext").hidden = viewerUrls.length < 2;
+}
+function openViewer(urls, i) {
+  viewerUrls = urls; viewerAt = i || 0; viewerFrom = document.activeElement;
+  showViewerPhoto();
+  $("viewer").hidden = false;
+  $("viewerClose").focus();
+}
+function closeViewer() {
+  if ($("viewer").hidden) return false;
+  $("viewer").hidden = true; $("viewerImg").removeAttribute("src");
+  if (viewerFrom && viewerFrom.focus) viewerFrom.focus();
+  return true;
+}
+function stepViewer(d) { viewerAt = (viewerAt + d + viewerUrls.length) % viewerUrls.length; showViewerPhoto(); }
+function initViewer() {
+  $("viewerClose").addEventListener("click", closeViewer);
+  $("viewerPrev").addEventListener("click", () => stepViewer(-1));
+  $("viewerNext").addEventListener("click", () => stepViewer(1));
+  $("viewer").addEventListener("click", e => { if (e.target === $("viewer")) closeViewer(); });
+  let x0 = null;
+  $("viewer").addEventListener("touchstart", e => { x0 = e.touches[0].clientX; }, { passive: true });
+  $("viewer").addEventListener("touchend", e => {
+    if (x0 == null || viewerUrls.length < 2) return;
+    const dx = e.changedTouches[0].clientX - x0; x0 = null;
+    if (Math.abs(dx) > 50) stepViewer(dx < 0 ? 1 : -1);
+  });
+}
+
+/* ---- Panels ---- */
+let panelFrom = null;
+function openPanel(title) {
+  if ($("panel").hidden) panelFrom = document.activeElement;
+  $("panelTitle").textContent = title;
+  const b = $("panelBody"); b.textContent = "";
+  $("panel").hidden = false;
+  $("panel").querySelector(".panel-in").scrollTop = 0;
+  setTimeout(() => { if (!$("panel").contains(document.activeElement)) $("panelClose").focus(); }, 0);
+  return b;
+}
+function closePanel() {
+  if ($("panel").hidden) return;
+  $("panel").hidden = true;
+  if (panelFrom && panelFrom.focus && document.contains(panelFrom)) panelFrom.focus();
+}
+
+/* ---- Settings ---- */
+function viewSettings() {
+  const body = openPanel(t("Settings"));
+  body.append(el("span", "field-label", t("Language")));
+  const langs = el("div", "lang-pick");
+  Object.entries(LANGS).forEach(([code, name]) => {
+    const b = btnEl(name, "lang-opt", () => { if (code === LANG) return; setLang(code); });
+    b.setAttribute("aria-pressed", String(code === LANG));
+    b.lang = code;
+    langs.append(b);
+  });
+  body.append(langs, el("p", "msg soft", t("Listing details written by owners stay in the language they were written in.")));
+  body.append(el("span", "field-label", t("Map opens as")));
+  const ms = el("div", "pills");
+  [["satellite", t("Satellite")], ["street", t("Street map")]].forEach(([k, label]) => {
+    const b = btnEl(label, "pill-opt", () => { store.set("mapStyle", k); viewSettings(); toast(t("Saved. Applies next time you open the app.")); });
+    b.setAttribute("aria-pressed", String(store.get("mapStyle", "satellite") === k));
+    ms.append(b);
+  });
+  body.append(ms);
+  body.append(btnEl(t("Clear filters"), "btn quiet", () => { filters = emptyFilters(); store.set("filters", filters); refreshAll(); toast(t("Filters cleared.")); }));
+  body.append(btnEl(t("About {app}", { app: CONFIG.appName }), "btn quiet", viewAbout));
+}
+
+/* ---- About, how it works, privacy ---- */
+function viewAbout() {
+  const n = CONFIG.appName;
+  const body = openPanel(t("About {app}", { app: n }));
+  const sec = (title, ...paras) => { const d = el("section", "about"); d.append(el("h3", "", title)); paras.forEach(p => d.append(el("p", "", p))); body.append(d); };
+  body.append(el("p", "msg", t("{app} shows verified houses and lands on a satellite map, so you can see exactly where a property is before you visit.", { app: n })));
+  sec(t("How it works"),
+    t("Rent and lease: call or WhatsApp the owner directly. No fee for tenants or owners."),
+    t("Houses and plots for sale, and BnB stays: WhatsApp or call {app}. We arrange the site visit, document check and registration.", { app: n }),
+    t("Questions any time: tap \"Ask us\" and our assistant replies instantly."),
+    t("Owners: posting is free. Every listing is checked by {app} before it appears on the map. Listings marked Verified have had their documents checked by us.", { app: n }),
+    t("Listings stay fresh: owners confirm every few weeks that a property is still available, or it leaves the map."),
+    t("Many listings have a video tour, so you can see the property before you travel for a visit."));
+  sec(t("Privacy"),
+    t("When you post a property we store your email address, the listing details and photos, and your name and phone number."),
+    t("Your phone number is shown to visitors only for rent and lease listings. For sales and stays it is seen only by {app}.", { app: n }),
+    t("Listings you save with the heart, your filters and your language are kept on your device only."),
+    t("We count listing views, contact taps and searches as totals, to show owners how their listing is doing. We don't record who you are."),
+    t("The chat is answered by an AI assistant (Claude, made by Anthropic), which sees your messages and the public listing details. If you leave your name and number in the chat, we save them to call you back. Please don't share bank or ID details in the chat."),
+    t("The app asks for your location only to centre the map near you. It is not saved. Place searches are sent to OpenStreetMap services to find the place."),
+    t("You can edit or delete your listings at any time from My listings. To delete your account, contact us."));
+  if (CONFIG.reraNumber) sec(t("Registration"), t("{app} is a registered real estate agent with the Andhra Pradesh Real Estate Regulatory Authority (AP RERA). Registration No. {no}.", { app: n, no: CONFIG.reraNumber }));
+  if (CONFIG.instagramUrl) {
+    const d = el("section", "about"); d.append(el("h3", "", t("Video tours")));
+    d.append(el("p", "", t("We post video tours of our listings on Instagram.")));
+    const a = el("a", "btn", t("Follow us on Instagram")); a.href = CONFIG.instagramUrl; a.target = "_blank"; a.rel = "noopener";
+    d.append(a); body.append(d);
+  }
+  sec(t("Please note"), t("Listing details are provided by owners. Always check the documents and see the property in person before you pay anything."));
+  const btns = el("div", "btns");
+  if (digits(CONFIG.whatsappNumber)) { const a = el("a", "btn wa", t("WhatsApp us")); a.href = waLink(CONFIG.whatsappNumber, "Hi " + n + ", "); a.target = "_blank"; a.rel = "noopener"; btns.append(a); }
+  if (digits(CONFIG.callNumber)) { const a = el("a", "btn", t("Call us")); a.href = "tel:" + CONFIG.callNumber.replace(/[^\d+]/g, ""); btns.append(a); }
+  if (btns.childNodes.length) body.append(btns);
+}

@@ -41,7 +41,14 @@ const publicDb = createClient(SUPABASE_URL, PUBLIC_KEY, noSession);
 const serverDb = createClient(SUPABASE_URL, SECRET_KEY, noSession);
 const anthropic = new Anthropic(); // reads ANTHROPIC_API_KEY
 
-const COLS = "id,public_id,category,deal,title,area,lat,lng,price,details,description,video,photos,verified,reel,created_at";
+const OLD_COLS = "id,public_id,category,deal,title,area,lat,lng,price,details,description,video,photos,verified,reel,created_at";
+const COLS = OLD_COLS + ",price_value,specs";
+/* Read listings with all columns, or the older set if supabase/schema.sql has not been re-run yet. */
+async function readListings(build: (q: any) => any) {
+  let res = await build(publicDb.from("listings").select(COLS));
+  if (res.error && /price_value|specs|column/i.test(res.error.message || "")) res = await build(publicDb.from("listings").select(OLD_COLS));
+  return res;
+}
 
 /* Email alert to the admin. Optional: does nothing until RESEND_API_KEY and ALERT_EMAIL are set. */
 async function sendAlert(subject: string, lines: string[]) {
@@ -75,12 +82,20 @@ function summary(r: Row, near?: [number, number]) {
     id: r.public_id,
     type: (r.category === "land" ? "Land" : "House") + " " + DEAL_LABEL[r.deal],
     title: text(r.title), area: text(r.area), price: r.price || "Price on request",
+    price_rupees: r.price_value ? Number(r.price_value) : undefined,
     details: text(r.details), photos: (r.photos || []).length,
     listed: String(r.created_at || "").slice(0, 10),
     verified: r.verified ? "documents checked by " + APP : "not yet verified",
     video_tour: r.reel || r.video ? "yes, open the listing to watch it" : "no",
     contact: direct ? "owner directly" : `through ${APP} only`,
   };
+  const sp = r.specs || {};
+  if (sp.bhk) out.bhk = sp.bhk >= 5 ? "5+" : sp.bhk;
+  if (sp.sqft) out.size_sqft = sp.sqft;
+  if (sp.size) out.land_size = sp.size + (sp.size_unit === "acre" ? " acres" : " sq yd");
+  if (sp.facing) out.facing = sp.facing;
+  if (sp.furnishing) out.furnishing = sp.furnishing;
+  if (sp.approval) out.approval = sp.approval;
   if (near) out.distance_km = Math.round(km(near, [r.lat, r.lng]) * 10) / 10;
   return out;
 }
@@ -96,23 +111,29 @@ function makeTools(near?: [number, number]) {
     name: "search_listings",
     description:
       "Search live listings on the map. Returns up to 12 matches (nearest first when the visitor's map position is known). " +
-      "Prices are free text such as '₹14,000 / month' or '₹78 Lakh'; compare them yourself. Call with no filters to see what is available.",
+      "Each result has price_rupees (a number) when the owner gave one. Call with no filters to see what is available.",
     inputSchema: z.object({
       category: z.enum(["house", "land"]).optional(),
       deal: z.enum(["rent", "sale", "lease", "bnb"]).optional(),
       area: z.string().max(60).optional().describe("Part of an area or city name, e.g. Madhurawada"),
-      text: z.string().max(60).optional().describe("Word to find in the title or details, e.g. '3 BHK' or 'east facing'"),
+      text: z.string().max(60).optional().describe("Word to find in the title or details, e.g. 'east facing' or 'villa'"),
+      max_price: z.number().optional().describe("Highest price in rupees, e.g. 20000 for rent or 5000000 for 50 lakh"),
+      min_bhk: z.number().int().optional().describe("At least this many bedrooms"),
     }),
     run: async (input) => {
-      let q = publicDb.from("listings").select(COLS).eq("status", "active").limit(60);
-      if (input.category) q = q.eq("category", input.category);
-      if (input.deal) q = q.eq("deal", input.deal);
       const area = safeWord(input.area), text = safeWord(input.text);
-      if (area) q = q.ilike("area", `%${area}%`);
-      if (text) q = q.or(`title.ilike.%${text}%,details.ilike.%${text}%`);
-      const { data, error } = await q;
+      const { data, error } = await readListings((q) => {
+        q = q.eq("status", "active").limit(80);
+        if (input.category) q = q.eq("category", input.category);
+        if (input.deal) q = q.eq("deal", input.deal);
+        if (area) q = q.ilike("area", `%${area}%`);
+        if (text) q = q.or(`title.ilike.%${text}%,details.ilike.%${text}%`);
+        return q;
+      });
       if (error) return "Search is not available right now.";
-      let rows = data || [];
+      let rows: Row[] = data || [];
+      if (input.max_price) rows = rows.filter((r) => !r.price_value || Number(r.price_value) <= input.max_price!);
+      if (input.min_bhk) rows = rows.filter((r) => (r.specs || {}).bhk >= input.min_bhk!);
       if (near) rows = rows.sort((a, b) => km(near, [a.lat, a.lng]) - km(near, [b.lat, b.lng]));
       else rows = rows.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
       if (!rows.length) return "No live listings match. Suggest widening the search, or offer to note their requirement with save_enquiry.";
@@ -128,7 +149,7 @@ function makeTools(near?: [number, number]) {
     inputSchema: z.object({ listing_id: z.string().max(20) }),
     run: async ({ listing_id }) => {
       const id = listing_id.trim().toUpperCase();
-      const { data: r } = await publicDb.from("listings").select(COLS).eq("status", "active").eq("public_id", id).maybeSingle();
+      const { data: r } = await readListings((q) => q.eq("status", "active").eq("public_id", id).maybeSingle());
       if (!r) return `No live listing with ID ${id}. It may be sold, rented out or not approved yet.`;
       const out = summary(r, near);
       out.description = DIRECT.has(r.deal) ? r.description || "" : hideContacts(r.description);
@@ -206,6 +227,7 @@ const Body = z.object({
   messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string() })).min(1).max(60),
   listing_id: z.string().max(20).optional(),
   center: z.tuple([z.number().min(-90).max(90), z.number().min(-180).max(180)]).optional(),
+  lang: z.enum(["en", "te", "hi"]).optional(),
 });
 
 /* An owner just posted or edited a listing: email the admin once per submission.
@@ -231,15 +253,37 @@ async function listingPosted(id: string) {
   return json({ ok: true });
 }
 
+/* A visitor booked a site visit or set an alert in the app: email the admin once. */
+async function enquiryCreated(id: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ ok: false }, 400);
+  const { data: e } = await serverDb.from("enquiries")
+    .select("id,kind,name,phone,listing_id,message,visit_date,visit_slot,criteria,status,notified_at,created_at").eq("id", id).maybeSingle();
+  if (!e || e.notified_at || e.status !== "new") return json({ ok: true });
+  if (Date.now() - new Date(e.created_at).getTime() > 30 * 60 * 1000) return json({ ok: true });
+  await serverDb.from("enquiries").update({ notified_at: new Date().toISOString() }).eq("id", id);
+  const what = e.kind === "visit" ? "Site visit booked" : e.kind === "alert" ? "New alert request" : "New enquiry";
+  await sendAlert(`${what}: ${e.name}${e.listing_id ? " · " + e.listing_id : ""}`, [
+    `Name: ${e.name}`,
+    `Phone: ${e.phone}`,
+    e.listing_id ? `Listing: ${e.listing_id}` : "",
+    e.visit_date ? `Visit: ${e.visit_date}, ${e.visit_slot || ""}` : "",
+    e.message ? `Details: ${e.message}` : "",
+    "",
+    "See My account > Enquiries.",
+  ]);
+  return json({ ok: true });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
 
   const raw = await req.json().catch(() => null);
   if (raw && raw.type === "listing_posted") return listingPosted(String(raw.listing_id || ""));
+  if (raw && raw.type === "enquiry_created") return enquiryCreated(String(raw.enquiry_id || ""));
   const parsed = Body.safeParse(raw);
   if (!parsed.success) return json({ error: "Bad request" }, 400);
-  const { listing_id, center } = parsed.data;
+  const { listing_id, center, lang } = parsed.data;
 
   // Conversation: start with the visitor, alternate roles, keep the latest turns.
   const history: Anthropic.Beta.BetaMessageParam[] = [];
@@ -264,6 +308,8 @@ Deno.serve(async (req) => {
   const page = [
     listing_id ? `The visitor has listing ${listing_id.replace(/[^\w-]/g, "")} open on the map.` : "",
     center ? "Their map is centred near the area they are browsing; search results are sorted nearest to it." : "",
+    lang === "te" ? "The visitor has chosen Telugu in the app: reply in Telugu unless they write in another language." : "",
+    lang === "hi" ? "The visitor has chosen Hindi in the app: reply in Hindi unless they write in another language." : "",
   ].filter(Boolean).join(" ");
   const messages: Anthropic.Beta.BetaMessageParam[] = page ? [...history, { role: "system", content: page }] : history;
 

@@ -38,6 +38,9 @@
 --   * BnB availability (like Airbnb): owners and admins mark occupied periods;
 --     visitors see "Available now" / "Occupied until ..." and can request
 --     free nights. Check-in is from 2 PM, check-out by 11 AM.
+--   * Reviews: anyone can rate a listing (1-5 stars + comment); the phone
+--     number they give is never shown; reviews appear only after an admin
+--     approves them; admins can reply publicly.
 --   * Stores structured details (price as a number, BHK, size, facing...)
 --     so visitors can filter and sort.
 --   * Counts listing views, contact taps, searches and visits per day
@@ -523,6 +526,49 @@ create policy "bnb: owner or admin marks occupied" on public.bnb_blocks
               and exists (select 1 from public.listings l where l.id = listing_id and l.deal = 'bnb'));
 create policy "bnb: owner or admin frees dates" on public.bnb_blocks
   for delete to authenticated using (public.owns_listing(listing_id) or public.is_admin());
+
+-- ---------- Reviews ----------
+create table if not exists public.reviews (
+  id         uuid primary key default gen_random_uuid(),
+  listing_id uuid not null references public.listings (id) on delete cascade,
+  rating     int  not null check (rating between 1 and 5),
+  comment    text check (char_length(comment) <= 600),
+  name       text not null check (char_length(name) between 1 and 60),
+  phone      text check (char_length(phone) between 10 and 20),
+  status     text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  reply      text check (char_length(reply) <= 400),
+  created_at timestamptz not null default now()
+);
+create index if not exists reviews_listing_idx on public.reviews (listing_id, status);
+alter table public.reviews enable row level security;
+do $$
+declare p record;
+begin
+  for p in select policyname from pg_policies where schemaname = 'public' and tablename = 'reviews' loop
+    execute format('drop policy %I on public.reviews', p.policyname);
+  end loop;
+end $$;
+-- Visitors add reviews (waiting for approval) on live listings; everyone reads approved ones.
+create policy "reviews: anyone writes one for a live listing" on public.reviews
+  for insert to anon, authenticated
+  with check (status = 'pending' and reply is null
+              and exists (select 1 from public.listings l where l.id = listing_id and l.status = 'active'));
+create policy "reviews: approved are public, admins see all" on public.reviews
+  for select using (status = 'approved' or public.is_admin());
+create policy "reviews: admins approve and reply" on public.reviews
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy "reviews: admins delete" on public.reviews
+  for delete to authenticated using (public.is_admin());
+-- The reviewer's phone number is only for checking that a review is genuine: never public.
+revoke select on public.reviews from anon, authenticated;
+grant select (id, listing_id, rating, comment, name, status, reply, created_at) on public.reviews to anon, authenticated;
+create or replace function public.review_phones(ids uuid[])
+returns table (id uuid, phone text)
+language sql stable security definer set search_path = public as $$
+  select r.id, r.phone from public.reviews r where r.id = any(ids) and public.is_admin();
+$$;
+revoke execute on function public.review_phones(uuid[]) from public, anon;
+grant execute on function public.review_phones(uuid[]) to authenticated;
 
 -- ---------- Daily chat limit per visitor (keeps AI costs predictable) ----------
 create table if not exists public.assistant_usage (

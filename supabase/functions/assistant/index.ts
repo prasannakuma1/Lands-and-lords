@@ -193,6 +193,13 @@ function makeTools(near?: [number, number]) {
       } else {
         out.location = "approximate area only; the exact spot is shared on a site visit";
       }
+      // Approved reviews only (the reviewer's phone number is never readable).
+      const { data: rv } = await publicDb.from("reviews").select("rating,comment,created_at").eq("listing_id", r.id).eq("status", "approved")
+        .order("created_at", { ascending: false }).limit(20);
+      if (rv && rv.length) {
+        out.reviews = { average: Math.round(rv.reduce((n: number, x: Row) => n + x.rating, 0) / rv.length * 10) / 10, count: rv.length,
+          latest: rv.slice(0, 3).map((x: Row) => x.rating + "★ " + String(x.comment || "").slice(0, 160)) };
+      } else out.reviews = "no reviews yet";
       if (r.deal === "bnb") {
         out.availability = availability((await bnbBlocks([r.id])).get(r.id));
         out.timings = "check-in from 2 PM, check-out by 11 AM";

@@ -14,8 +14,42 @@ async function loadListings(quiet) {
     return [];
   }
 }
+/* ---- Install on phones, offline notice ---- */
+let installEvt = null;
+const isStandalone = () => (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+function installApp() {
+  if (installEvt) { installEvt.prompt(); installEvt.userChoice.finally(() => { installEvt = null; }); return; }
+  viewInstallHelp();
+}
+function viewInstallHelp() {
+  const body = openPanel(t("Install {app}", { app: CONFIG.appName }));
+  body.append(el("p", "msg soft", t("Add the app to your home screen: it opens full screen like any other app, with no app store needed.")));
+  const ol = el("ol", "install-steps");
+  const steps = isIOS()
+    ? [t("Open this page in Safari."), t("Tap the Share button (the square with an arrow) at the bottom of the screen."), t("Scroll down and tap \"Add to Home Screen\"."), t("Tap \"Add\".")]
+    : [t("Open this page in Chrome."), t("Tap the menu (⋮) at the top right."), t("Tap \"Install app\" or \"Add to Home screen\"."), t("Tap \"Install\".")];
+  steps.forEach(s => ol.append(el("li", "", s)));
+  body.append(ol, btnEl(t("Done"), "btn", closePanel));
+}
+function initPhoneApp() {
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+  window.addEventListener("beforeinstallprompt", e => {
+    e.preventDefault(); installEvt = e;
+    // Second visit onwards: a gentle hint, once.
+    const visits = store.get("visits", 0);
+    if (visits >= 2 && !store.get("installHinted", false)) { store.set("installHinted", true); toast(t("Tip: install {app} on your phone from ⚙ Settings.", { app: CONFIG.appName })); }
+  });
+  store.set("visits", store.get("visits", 0) + 1);
+  const off = () => { $("offline").textContent = t("You're offline. Showing what was already loaded."); $("offline").hidden = navigator.onLine; };
+  window.addEventListener("online", off); window.addEventListener("offline", off); off();
+}
+
 async function start() {
   applyStaticText();
+  initPhoneApp();
   initSupabase();
   try { if (!sessionStorage.getItem("landsnlords.visit")) { sessionStorage.setItem("landsnlords.visit", "1"); track("visit", ""); } } catch (e) {}
   $("postBtn").addEventListener("click", () => {
@@ -35,6 +69,8 @@ async function start() {
   $("loading").hidden = true;
   renderChips();
   renderPins();
+  if (location.hash === "#post") { try { history.replaceState(null, "", location.pathname); } catch (e) {} setTimeout(() => (session ? startPost() : viewAuth("in")), 600); }
+  else if (location.hash === "#list") { try { history.replaceState(null, "", location.pathname); } catch (e) {} setTimeout(() => viewList(), 600); }
   if (openFromHash()) {
     const l = listings.find(x => x.id === selectedId);
     if (map && l) map.setView([l.lat, l.lng], 15);

@@ -58,7 +58,16 @@ async function loadFromSupabase() {
     const bl = await sb.from("bnb_blocks").select("listing_id,starts_at,ends_at").in("listing_id", bnbIds).gt("ends_at", new Date().toISOString()).order("starts_at");
     (bl.data || []).forEach(b => { if (!blocks.has(b.listing_id)) blocks.set(b.listing_id, []); blocks.get(b.listing_id).push(b); });
   }
-  return rows.map(r => Object.assign(rowToListing(r, contacts.get(r.id)), { blocks: blocks.get(r.id) || [] }));
+  // Approved reviews: average stars and count per listing.
+  const ratings = new Map();
+  if (rows.length) {
+    const rv = await sb.from("reviews").select("listing_id,rating").eq("status", "approved").in("listing_id", rows.map(r => r.id));
+    (rv.data || []).forEach(x => { const o = ratings.get(x.listing_id) || { sum: 0, n: 0 }; o.sum += x.rating; o.n++; ratings.set(x.listing_id, o); });
+  }
+  return rows.map(r => {
+    const g = ratings.get(r.id);
+    return Object.assign(rowToListing(r, contacts.get(r.id)), { blocks: blocks.get(r.id) || [], rating: g ? { avg: g.sum / g.n, n: g.n } : null });
+  });
 }
 async function reloadListings() {
   listings = await loadListings(true);
@@ -92,9 +101,10 @@ function updateFab() {
     // Admin: show how many things are waiting (listings to review + new enquiries).
     Promise.all([
       sb.from("listings").select("id", { count: "exact", head: true }).eq("status", "pending"),
-      sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new")
-    ]).then(([a, e]) => {
-      const n = (a.count || 0) + (e.count || 0);
+      sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new"),
+      sb.from("reviews").select("id", { count: "exact", head: true }).eq("status", "pending")
+    ]).then(([a, e, rv]) => {
+      const n = (a.count || 0) + (e.count || 0) + ((rv && rv.count) || 0);
       if (seq !== fabSeq || pickMode) return; // a newer update is on its way
       b.querySelectorAll(".fab-count").forEach(x => x.remove());
       if (n) { const d = el("span", "fab-count", String(n)); d.setAttribute("aria-label", t("{n} waiting", { n })); b.append(d); }
@@ -204,8 +214,11 @@ function viewHome() {
   if (isAdmin) {
     const b = btnEl(t("Review listings"), "btn", () => viewAdmin("pending"));
     const e = btnEl(t("Enquiries"), "btn", () => viewEnquiries("new"));
+    const rv = btnEl(t("Reviews"), "btn", () => viewReviews("pending"));
     const d = btnEl(t("Dashboard"), "btn", () => viewDashboard(30));
-    body.append(b, e, d);
+    body.append(b, e, rv, d);
+    sb.from("reviews").select("id", { count: "exact", head: true }).eq("status", "pending")
+      .then(({ count }) => { if (count) rv.textContent = t("Reviews ({n} to check)", { n: count }); });
     sb.from("listings").select("id", { count: "exact", head: true }).eq("status", "pending")
       .then(({ count }) => { if (count) b.textContent = t("Review listings ({n} waiting)", { n: count }); });
     sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new")
@@ -808,6 +821,72 @@ function viewBookVisit(l) {
   });
   body.append(el("span", "field-label", t("Day")), days, el("span", "field-label", t("Time")), slots, who.row, msg, go);
 }
+/* ---- Reviews (visitors write; admins approve before they show) ---- */
+function reviewItem(rv) {
+  const d = el("div", "review");
+  const top = el("div", "review-top");
+  top.append(el("span", "avatar small", (rv.name || "?").trim().charAt(0).toUpperCase()));
+  const who = el("div"); who.append(el("strong", "", rv.name), el("span", "review-date", dateFmt(rv.created_at, { month: "short", year: "numeric" })));
+  top.append(who, el("span", "stars", starsText(rv.rating)));
+  d.append(top);
+  if (rv.comment) d.append(el("p", "", rv.comment));
+  if (rv.reply) { const rp = el("p", "review-reply"); rp.append(el("b", "", t("Reply from {app}", { app: CONFIG.appName }) + ": "), document.createTextNode(rv.reply)); d.append(rp); }
+  return d;
+}
+function reviewsSection(l) {
+  const sec = el("section", "reviews"); sec.id = "reviewsSec";
+  const h = el("div", "row spread");
+  h.append(el("h3", "", t("Reviews")));
+  const rc = ratingChip(l, true); if (rc) h.append(rc);
+  sec.append(h);
+  const list = el("div", "stack");
+  sec.append(list);
+  if (ratingOf(l)) {
+    list.append(el("p", "msg soft", t("Loading...")));
+    sb.from("reviews").select("id,rating,comment,name,reply,created_at").eq("status", "approved").eq("listing_id", l.uid).order("created_at", { ascending: false }).limit(20)
+      .then(({ data }) => {
+        list.textContent = "";
+        (data || []).slice(0, 3).forEach(rv => list.append(reviewItem(rv)));
+        if ((data || []).length > 3) list.append(btnEl(t("See all {n} reviews", { n: data.length }), "btn quiet", () => {
+          const body = openPanel(t("Reviews") + " · " + shownText(l, l.title));
+          data.forEach(rv => body.append(reviewItem(rv)));
+        }));
+      });
+  } else list.append(el("p", "msg soft", t("No reviews yet. Be the first to review.")));
+  const wr = btnEl(t("Write a review"), "btn", () => viewWriteReview(l));
+  sec.append(wr);
+  return sec;
+}
+function viewWriteReview(l) {
+  const body = openPanel(t("Write a review"));
+  body.append(el("p", "msg soft", shownText(l, l.title) + " · " + shownText(l, l.area) + " · " + l.id));
+  let stars = 0;
+  const picker = el("div", "star-pick"); picker.setAttribute("role", "radiogroup"); picker.setAttribute("aria-label", t("Your rating"));
+  const labels = [t("Poor"), t("Fair"), t("Good"), t("Very good"), t("Excellent")];
+  const lab = el("span", "msg soft", t("Tap the stars to rate."));
+  for (let i = 1; i <= 5; i++) {
+    const b = btnEl("★", "star", () => { stars = i; picker.querySelectorAll(".star").forEach((x, k) => { x.classList.toggle("on", k < i); x.setAttribute("aria-checked", String(k + 1 === i)); }); lab.textContent = labels[i - 1]; });
+    b.setAttribute("role", "radio"); b.setAttribute("aria-label", t("{n} stars", { n: i })); b.setAttribute("aria-checked", "false");
+    picker.append(b);
+  }
+  const comment = inp("textarea", { maxLength: 600, placeholder: t("What was good? What could be better?") });
+  const who = contactFields();
+  const msg = el("p", "msg"); msg.setAttribute("role", "alert");
+  const go = btnEl(t("Submit review"), "btn wa", async () => {
+    if (!stars) { say(msg, "err", t("Choose a star rating.")); return; }
+    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
+    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    if (findContacts(comment.value).length) { say(msg, "err", t("Please don't put phone numbers, emails or links in the review.")); return; }
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    const res = await sb.from("reviews").insert({ listing_id: l.uid, rating: stars, comment: comment.value.trim() || null, name: who.name.value.trim(), phone: who.phone.value.trim() });
+    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please try again.")); return; }
+    store.set("me", { name: who.name.value.trim(), phone: who.phone.value.trim() });
+    body.textContent = "";
+    body.append(el("p", "msg ok", t("Thank you! Your review will appear after {app} checks it.", { app: CONFIG.appName })), btnEl(t("Done"), "btn", closePanel));
+  });
+  body.append(picker, lab, fieldOf(t("Your review (optional)"), comment), who.row, el("p", "msg soft", t("Your phone number is not shown. We use it only to check that reviews are genuine.")), msg, go);
+}
+
 /* ---- BnB: booking request (visitor) and availability (owner / admin) ---- */
 function viewBookStay(l, st) {
   const body = openPanel(t("Request to book"));

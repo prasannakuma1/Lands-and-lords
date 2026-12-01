@@ -223,6 +223,48 @@ async function viewEnquiries(tab) {
   body.append(btnEl(t("Back"), "btn quiet", viewHome));
 }
 
+/* ---- reviews (admin only): approve, reject, reply ---- */
+async function viewReviews(tab) {
+  const body = openPanel(t("Reviews"));
+  const tabs = el("div", "tabs");
+  [["pending", t("To check")], ["approved", t("Published")], ["rejected", t("Rejected")]].forEach(([k, label]) => {
+    const b = btnEl(label, "tab", () => viewReviews(k)); b.setAttribute("aria-pressed", String(tab === k)); tabs.append(b);
+  });
+  body.append(tabs);
+  const msg = el("p", "msg soft", t("Loading..."));
+  body.append(msg);
+  const { data, error } = await sb.from("reviews").select("id,listing_id,rating,comment,name,status,reply,created_at,listings(public_id,title,area)")
+    .eq("status", tab).order("created_at", { ascending: false }).limit(100);
+  if (error) { say(msg, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
+  const phones = new Map();
+  if (data.length) { const ph = await sb.rpc("review_phones", { ids: data.map(r => r.id) }); (ph.data || []).forEach(x => phones.set(x.id, x.phone)); }
+  msg.textContent = data.length ? (tab === "pending" ? t("Publish genuine reviews; reject fake or abusive ones. Call the number if you are unsure.") : "") : t("Nothing here yet.");
+  data.forEach(rv => {
+    const card = el("div", "item");
+    const lst = Array.isArray(rv.listings) ? rv.listings[0] : rv.listings;
+    const top = el("div", "row");
+    if (lst) top.append(btnEl(lst.public_id, "pill linkish", () => { closePanel(); focusListing(lst.public_id); }));
+    top.append(el("span", "stars", starsText(rv.rating)), el("span", "when", dateFmt(rv.created_at)));
+    card.append(top, el("h3", "", rv.name + (phones.get(rv.id) ? " · " + phones.get(rv.id) : "")));
+    if (lst) card.append(el("p", "msg soft", lst.title + ", " + lst.area));
+    if (rv.comment) card.append(el("p", "", rv.comment));
+    const reply = inp("textarea", { maxLength: 400, value: rv.reply || "", placeholder: t("Public reply (optional), e.g. Thank you for staying with us!") });
+    card.append(fieldOf(t("Reply"), reply));
+    const acts = el("div", "row");
+    const set = async (status, okText) => {
+      const res = await sb.from("reviews").update({ status, reply: reply.value.trim() || null }).eq("id", rv.id);
+      if (res.error) { toast(t("Could not update. Try again.")); return; }
+      toast(okText); reloadListings(); updateFab(); viewReviews(tab);
+    };
+    if (tab !== "approved") acts.append(btnEl(t("Publish"), "btn small wa", () => set("approved", t("Review published."))));
+    else acts.append(btnEl(t("Save reply"), "btn small", () => set("approved", t("Reply saved."))));
+    if (tab !== "rejected") acts.append(btnEl(t("Reject"), "btn small danger", () => set("rejected", t("Review rejected."))));
+    if (phones.get(rv.id)) { const c = callButton(t("Call"), phones.get(rv.id)); c.classList.add("small"); acts.append(c); }
+    card.append(acts); body.append(card);
+  });
+  body.append(btnEl(t("Back"), "btn quiet", viewHome));
+}
+
 /* ---- dashboard (admin only) ---- */
 async function viewDashboard(days) {
   const body = openPanel(t("Dashboard"));

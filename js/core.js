@@ -196,6 +196,17 @@ const store = {
   set(k, v) { try { localStorage.setItem("landsnlords." + k, JSON.stringify(v)); } catch (e) {} }
 };
 
+/* ---- Reviews (stars); only approved reviews are loaded ---- */
+const ratingOf = l => l.rating && l.rating.n ? l.rating : null;
+function starsText(v) { const n = Math.round(v); return "★★★★★".slice(0, n) + "☆☆☆☆☆".slice(0, 5 - n); }
+function ratingChip(l, long) {
+  const r = ratingOf(l);
+  if (!r) return null;
+  const c = el("span", "rating");
+  c.append(el("b", "", "★ " + r.avg.toFixed(1)), document.createTextNode(long ? " · " + (r.n === 1 ? t("1 review") : t("{n} reviews", { n: r.n })) : " (" + r.n + ")"));
+  return c;
+}
+
 /* ---- BnB availability, like Airbnb: check-in from 2 PM, check-out by 11 AM ---- */
 const CHECKIN_HOUR = 14, CHECKOUT_HOUR = 11;
 function dayStr(d) { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 10); }
@@ -280,7 +291,7 @@ function stayCalendar(l, state, onChange) {
 /* ---- Filters (per category; kept on this device) ---- */
 const emptyFilters = () => ({
   house: { price: {}, kinds: [], bhk: [], furnishing: [], tenants: [], facing: [], sqftMin: "", sqftMax: "", guests: "", stayFrom: "", stayTo: "", availNow: false, verified: false, video: false, recent: 0 },
-  land: { price: {}, kinds: [], facing: [], approval: [], sizeMin: "", sizeMax: "", verified: false, video: false, recent: 0 }
+  land: { price: {}, kinds: [], facing: [], approval: [], sizeMin: "", sizeMax: "", verified: false, video: false, rated4: false, recent: 0 }
 });
 let filters = Object.assign(emptyFilters(), store.get("filters", {}));
 const num = v => { const n = parseFloat(String(v).replace(/[^\d.]/g, "")); return isFinite(n) ? n : null; };
@@ -291,6 +302,7 @@ function matchesFilters(l, f) {
   if (f.verified && !l.verified) return false;
   if (f.video && !hasVideo(l)) return false;
   if (f.recent && (!l.listed || Date.now() - new Date(l.listed) > f.recent * DAY)) return false;
+  if (f.rated4 && !(ratingOf(l) && ratingOf(l).avg >= 4)) return false;
   const p = f.price[l.deal];
   if (p && (num(p.min) || num(p.max))) {
     if (!l.priceValue) return false;
@@ -322,7 +334,7 @@ function activeFilterCount(cat) {
   Object.values(f.price).forEach(p => { if (num(p.min) || num(p.max)) n++; });
   ["kinds", "bhk", "furnishing", "tenants", "facing", "approval"].forEach(k => { if (f[k] && f[k].length) n++; });
   ["sqftMin", "sqftMax", "sizeMin", "sizeMax", "guests"].forEach(k => { if (num(f[k])) n++; });
-  if (f.verified) n++; if (f.video) n++; if (f.recent) n++;
+  if (f.verified) n++; if (f.video) n++; if (f.recent) n++; if (f.rated4) n++;
   if (f.availNow) n++; if (f.stayFrom && f.stayTo) n++;
   return n;
 }
@@ -479,7 +491,7 @@ function viewFilters() {
     const b = btnEl(label, "pill-opt", () => { f[key] = !f[key]; b.setAttribute("aria-pressed", String(f[key])); update(); });
     b.setAttribute("aria-pressed", String(!!f[key])); return b;
   };
-  xr.append(toggle(t("Verified only"), "verified"), toggle(t("With video tour"), "video"));
+  xr.append(toggle(t("Verified only"), "verified"), toggle(t("With video tour"), "video"), toggle(t("Rated 4★ and above"), "rated4"));
   [[7, t("Listed in last 7 days")], [30, t("Last 30 days")]].forEach(([d, label]) => {
     const b = btnEl(label, "pill-opt", () => { f.recent = f.recent === d ? 0 : d; viewFilters(); });
     b.setAttribute("aria-pressed", String(f.recent === d)); xr.append(b);
@@ -821,6 +833,8 @@ function openListing(id) {
   if (l.sample) badges.append(el("span", "badge sample", t("Sample listing")));
   const age = ageText(l.listed);
   hl.append(badges, el("h2", "", shownText(l, l.title)), el("p", "where", shownText(l, l.area)));
+  const rc = ratingChip(l, true);
+  if (rc) { const rb = el("button", "rating-link"); rb.type = "button"; rb.append(rc); rb.addEventListener("click", () => { const sec = $("reviewsSec"); if (sec) sec.scrollIntoView({ behavior: "smooth" }); }); hl.append(rb); }
   const approx = !isDirect(l) && !l.sample;
   if (age || approx) hl.append(el("p", "age", [age, approx ? t("Approximate location") : ""].filter(Boolean).join(" · ")));
   const x = el("button", "close", "×");
@@ -867,6 +881,7 @@ function openListing(id) {
   if (det) money.append(el("p", "facts", shownText(l, det)));
   s.append(money);
   if (l.description) s.append(el("p", "desc", shownText(l, l.description)));
+  if (!l.sample && typeof sb !== "undefined" && sb) s.append(reviewsSection(l));
 
   const c = el("div", "contact");
   const btns = el("div", "btns");
@@ -1092,7 +1107,9 @@ function listCard(l) {
   txt.append(tags, el("strong", "", shownText(l, l.title)), el("span", "lcard-area", shownText(l, l.area)));
   const det = detailsOf(l);
   if (det) txt.append(el("span", "lcard-area", shownText(l, det)));
-  txt.append(el("span", "lcard-price", priceOf(l)));
+  const pr = el("span", "lcard-price", priceOf(l));
+  const rcl = ratingChip(l); if (rcl) { pr.append(" "); pr.append(rcl); }
+  txt.append(pr);
   open.append(cover, txt);
   open.addEventListener("click", () => { closePanel(); focusListing(l.id); });
   card.append(open, saveButton(l));
@@ -1118,6 +1135,9 @@ function viewList(mode) {
   } else if (listMode === "new") {
     items = shown.slice().sort((a, b) => String(b.listed || "").localeCompare(String(a.listed || "")));
     title = t("Newest {kind}", { kind });
+  } else if (listMode === "top") {
+    items = shown.slice().sort((a, b) => ((ratingOf(b) || { avg: 0 }).avg - (ratingOf(a) || { avg: 0 }).avg) || ((ratingOf(b) || { n: 0 }).n - (ratingOf(a) || { n: 0 }).n));
+    title = t("Top rated");
   } else {
     const up = listMode === "cheap";
     items = shown.slice().sort((a, b) => (a.priceValue == null) - (b.priceValue == null) || (up ? a.priceValue - b.priceValue : b.priceValue - a.priceValue));
@@ -1127,7 +1147,7 @@ function viewList(mode) {
   const body = openPanel(title + " (" + items.length + ")");
   const tabs = el("div", "tabs");
   const savedCount = listings.filter(l => saved.has(l.id)).length;
-  [["near", t("Nearest")], ["new", t("Newest")], ["cheap", t("Price ↑")], ["dear", t("Price ↓")], ["saved", t("Saved") + (savedCount ? " · " + savedCount : "")]].forEach(([k, label]) => {
+  [["near", t("Nearest")], ["new", t("Newest")], ["top", t("Top rated")], ["cheap", t("Price ↑")], ["dear", t("Price ↓")], ["saved", t("Saved") + (savedCount ? " · " + savedCount : "")]].forEach(([k, label]) => {
     const b = btnEl(label, "tab", () => viewList(k));
     b.setAttribute("aria-pressed", String(listMode === k));
     tabs.append(b);
@@ -1221,6 +1241,10 @@ function viewSettings() {
     ms.append(b);
   });
   body.append(ms);
+  if (!isStandalone()) {
+    const ib = btnEl(t("Install app on this phone"), "btn wa", installApp);
+    body.append(el("span", "field-label", t("App")), ib);
+  }
   body.append(btnEl(t("Clear filters"), "btn quiet", () => { filters = emptyFilters(); store.set("filters", filters); refreshAll(); toast(t("Filters cleared.")); }));
   body.append(btnEl(t("About {app}", { app: CONFIG.appName }), "btn quiet", viewAbout));
 }

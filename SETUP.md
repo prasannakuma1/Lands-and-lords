@@ -130,6 +130,12 @@ If anything fails, take a screenshot and share it.
 - Owners (and you) can also mark occupied dates themselves: **My listings → Availability** (or **Review listings → Live → Availability**).
 - Free stays are shown first; occupied ones look faded on the map.
 
+**Reviews** (the red number includes reviews waiting for you)
+- Visitors give 1–5 stars and a comment from any listing. Nothing appears until you check it.
+- **My account → Reviews → Waiting**: tap **Publish** or **Reject**. You can type a reply first (for example, "Sorry, the AC is now repaired"); it shows under the review as "Reply from Lands n Lords".
+- Reject fake reviews, abuse and anything that shows a phone number or exact address. Tap **Call** to check a review with the person who wrote it (their number is visible only to you).
+- Listings with good reviews show ★ on the map list and can be sorted by **Top rated**.
+
 **Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.
 
 **How long listings stay live** (then the owner must tap "Still available"):
@@ -194,6 +200,26 @@ A name like **landsnlords.in** looks more trustworthy than github.io.
 5. Ask Claude to update the share-preview address (`og:image`, `og:url`) in `index.html`.
 
 DNS changes can take up to a day to work everywhere.
+
+## Phone app (iPhone and Android)
+
+**Today, with no app store:** the app installs straight from the website.
+- **Android (Chrome):** open the app → ⚙ → **Install app on this phone** → **Install**. Chrome also offers it automatically after a couple of visits.
+- **iPhone (Safari):** open the app → Share button → **Add to Home Screen** → **Add**. (⚙ → Install app shows these steps.)
+It then opens full screen with its own icon, loads fast and still opens without internet (live listings need internet).
+
+**Later, in the Play Store (about ₹2,100 once):**
+1. Buy your own web address first (section above); the Play Store link needs it.
+2. Create a Google Play developer account (play.google.com/console, US$25 once).
+3. Go to **pwabuilder.com**, type your web address, click **Package for stores → Android**. It makes the app file and a small `assetlinks.json` file.
+4. Ask Claude to add `assetlinks.json` to the repository, then upload the app file in Play Console. Google reviews it in a few days.
+
+**Later, in the Apple App Store (about ₹8,300 per year):**
+1. Join the Apple Developer Program (developer.apple.com, US$99 a year).
+2. On **pwabuilder.com** choose **iOS**; building needs a Mac with Xcode (or a paid cloud build service).
+3. Apple is stricter: the app must feel like an app, not just a website. Reviews, BnB booking, alerts and offline support help.
+
+Do the Play Store first: most of your users in Visakhapatnam will be on Android.
 
 ## Languages
 

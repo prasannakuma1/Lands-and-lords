@@ -39,6 +39,14 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - Compare up to 3 listings side by side (price per sq ft / sq yd, size, facing, rating and more)
 - Featured (paid) listings: shown first with a gold badge, set by the admin for 30 days
 - Phone notifications for "Alert me" (Web Push), sent when the admin approves a matching listing
+- Plot boundary drawn on the satellite map (shape and size only for sales; outline on the map for lease)
+- Document checklist (sale deed, EC, passbook, FMB, LP, NALA...) with "checked by us" ticks from the admin; survey and LP numbers kept private for sales
+- Area price guide (typical price per sq yd / sq ft / rent within 3 km), land units in sq yd, cents, guntas and acres
+- Make an offer, and service requests: home loan help, advocate document check, rent agreement
+- Deal tracker for the admin: stages, deal value, commission, notes; deals and commission on the dashboard
+- Optional owner phone check by SMS code (OTP), "Phone verified" badge; recently viewed list
+- Builder projects (builder, RERA project number, possession, units) with a "New projects only" filter
+- More service requests: tenant police verification, packers and movers, property valuation, NRI help; video-call site visits
 
 **Owners**
 - Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)

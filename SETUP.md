@@ -150,6 +150,20 @@ If anything fails, take a screenshot and share it.
 
 **Talk to a person**: the chat has a **Talk to a person on WhatsApp** button. It opens WhatsApp to your business number with the listing and the visitor's questions already typed, so you can carry on from where the assistant stopped.
 
+**Land listings: documents and plot outline**
+- Owners tick which documents they have (sale deed, EC, pattadar passbook, FMB sketch, LP approval, NALA, tax receipts...) and can draw the plot's corners on the satellite map. They also give the survey number and LP number, which only you see for sales.
+- In **Review listings**, tick each document only after you have seen the original, then **Save document checks**. Visitors see "✓ Checked by Lands n Lords" next to it. If the owner edits the listing, the ticks are cleared for you to check again.
+- For sales, visitors see only the plot's shape and size, never where it is. For lease land, the outline shows on the map.
+
+**Deal tracker (your income)**
+- Every enquiry, offer, site visit and service request has **Track this deal**: move it through New lead → Contacted → Site visit done → Negotiating → Deal done (or Lost), with the deal value, your commission and notes.
+- **Enquiries → Deals** shows deals in progress and your commission this month and in total; **Dashboard** shows deals done and commission earned for the period.
+- **Offers** ("Make an offer" on sale listings) and **service requests** (home loan help, advocate document check, rent agreement) arrive in **Enquiries → New**. These services are leads for partners you choose (a bank or loan agent, an advocate, a stamp-paper vendor): agree a referral fee with them.
+
+**Builder projects**: builders post like owners: House → For sale → tick **"This is a new project by a builder"** and give the builder name, RERA project number, possession date and units, with floor plans as photos. Visitors see a **🏗 New project** badge and can filter **New projects only**. Check the RERA number on rera.ap.gov.in before approving.
+
+**More services (leads)**: tenant police verification, packers and movers, property valuation and NRI help also arrive in **Enquiries → New**. Site visits marked **video call** are for buyers living abroad or far away: do the visit on a WhatsApp video call.
+
 **For visitors** (nothing for you to do): sale listings have an **EMI calculator**, every listing has **What's nearby** (schools, hospitals, bus stops, railway stations, beaches, from OpenStreetMap), and **Compare** puts up to 3 properties side by side.
 
 **Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.
@@ -238,6 +252,13 @@ It then opens full screen with its own icon, loads fast and still opens without 
 3. Apple is stricter: the app must feel like an app, not just a website. Reviews, BnB booking, alerts and offline support help.
 
 Do the Play Store first: most of your users in Visakhapatnam will be on Android.
+
+## Phone check for owners (optional, small cost per SMS)
+
+Owners can confirm their phone number with a 6-digit SMS code before posting. Listings from them show a **📱 Phone verified** badge, and you see it in Review listings. It is off until you set it up:
+1. Create an account with an SMS provider that Supabase supports, for example **Twilio** (Twilio Verify) or **MessageBird**. Sending SMS to Indian numbers needs DLT registration (sender ID and message template); the provider guides you. Expect roughly ₹0.25–1 per SMS.
+2. Supabase → **Authentication** → **Sign In / Providers** → **Phone** → switch it on, choose the provider and paste its keys → **Save**.
+3. In `index.html` set `phoneOtp: true` (see "How to change a setting").
 
 ## Languages
 

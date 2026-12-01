@@ -432,17 +432,23 @@ async function listingPosted(id: string) {
 async function enquiryCreated(id: string) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ ok: false }, 400);
   const { data: e } = await serverDb.from("enquiries")
-    .select("id,kind,name,phone,listing_id,message,visit_date,visit_slot,stay_from,stay_to,guests,criteria,status,notified_at,created_at").eq("id", id).maybeSingle();
+    .select("*").eq("id", id).maybeSingle();
   if (!e || e.notified_at || e.status !== "new") return json({ ok: true });
   if (Date.now() - new Date(e.created_at).getTime() > 30 * 60 * 1000) return json({ ok: true });
   await serverDb.from("enquiries").update({ notified_at: new Date().toISOString() }).eq("id", id);
-  const what = e.kind === "visit" ? "Site visit booked" : e.kind === "alert" ? "New alert request" : e.kind === "booking" ? "BnB booking request" : "New enquiry";
+  const SERVICE: Record<string, string> = {
+    loan: "Home loan help", legal: "Document check by advocate", agreement: "Rent agreement",
+    tenant_verification: "Tenant police verification", movers: "Packers and movers", valuation: "Property valuation", nri: "NRI help",
+  };
+  const what = e.kind === "visit" ? "Site visit booked" : e.kind === "alert" ? "New alert request" : e.kind === "booking" ? "BnB booking request"
+    : e.kind === "offer" ? "New offer" : e.kind === "service" ? `Service request: ${SERVICE[e.service] || e.service}` : "New enquiry";
   await sendAlert(`${what}: ${e.name}${e.listing_id ? " · " + e.listing_id : ""}`, [
     `Name: ${e.name}`,
     `Phone: ${e.phone}`,
     e.listing_id ? `Listing: ${e.listing_id}` : "",
     e.visit_date ? `Visit: ${e.visit_date}, ${e.visit_slot || ""}` : "",
     e.stay_from ? `Stay: ${e.stay_from} (check-in 2 PM) to ${e.stay_to} (check-out 11 AM), ${e.guests || 1} guests` : "",
+    e.offer_amount ? `Offer: ₹${Number(e.offer_amount).toLocaleString("en-IN")}` : "",
     e.message ? `Details: ${e.message}` : "",
     "",
     "See My account > Enquiries.",

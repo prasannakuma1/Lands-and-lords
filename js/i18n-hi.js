@@ -702,5 +702,6 @@ window.I18N.hi = {
   "Railway stations": "रेलवे स्टेशन",
   "Station": "स्टेशन",
   "Beaches": "बीच",
-  "Beach": "बीच"
+  "Beach": "बीच",
+  "Talk to a person on WhatsApp": "WhatsApp पर किसी व्यक्ति से बात करें"
 };

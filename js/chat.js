@@ -22,10 +22,20 @@ function chatBubble(m) {
   });
   b.append(document.createTextNode(tx.slice(last)));
   if (m.error && digits(CONFIG.whatsappNumber)) {
-    const wa = waButton(t("WhatsApp us"), CONFIG.whatsappNumber, () => "Hi " + CONFIG.appName + ", " + (chatState.listingId ? "about " + chatState.listingId + ": " : ""));
+    const wa = waButton(t("WhatsApp us"), CONFIG.whatsappNumber, handoffText, () => track("contact", chatState.listingId || ""));
     wa.classList.add("small"); b.append(wa);
   }
   return b;
+}
+/* "Talk to a person": WhatsApp to the business with the listing and the visitor's
+   questions so far, so they don't have to type everything again. */
+function handoffText() {
+  const l = chatState.listingId && listings.find(x => x.id === chatState.listingId);
+  const asked = chatState.msgs.filter(m => m.role === "user").slice(-4).map(m => "- " + m.content.replace(/\s+/g, " ").slice(0, 160));
+  const lines = ["Hi " + CONFIG.appName + ", I was using the chat in your app and would like to talk to a person."];
+  if (l) lines.push("About " + l.id + ": " + l.title + ", " + l.area + (l.price ? " (" + l.price + ")" : "") + ".");
+  if (asked.length) lines.push("My questions:", ...asked);
+  return lines.join("\n").slice(0, 1200);
 }
 function quickReplies() {
   const l = chatState.listingId && listings.find(x => x.id === chatState.listingId);
@@ -44,6 +54,12 @@ function renderChat() {
     quickReplies().forEach(text => q.append(btnEl(text, "qr", () => sendChat(text))));
   q.hidden = !q.childNodes.length;
   $("chatSend").disabled = chatBusy;
+  const h = $("chatHuman"); h.textContent = "";
+  if (digits(CONFIG.whatsappNumber)) {
+    const wa = waButton(t("Talk to a person on WhatsApp"), CONFIG.whatsappNumber, handoffText, () => track("contact", chatState.listingId || ""));
+    wa.classList.add("small"); h.append(wa);
+  }
+  h.hidden = !h.childNodes.length;
   log.scrollTop = log.scrollHeight;
 }
 function openChat(listing) {

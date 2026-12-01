@@ -513,9 +513,14 @@ create table if not exists public.enquiries (
 alter table public.enquiries add column if not exists kind text not null default 'enquiry';
 alter table public.enquiries drop constraint if exists enquiries_kind_check;
 alter table public.enquiries add constraint enquiries_kind_check check (kind in ('enquiry', 'visit', 'alert', 'booking', 'offer', 'service'));
--- offer = "Make an offer" on a sale listing; service = home loan help, document check or rent agreement.
+-- offer = "Make an offer" on a sale listing; service = a call-back request for one of the services
+-- (home loan, advocate check, rent agreement, tenant police verification, packers and movers,
+-- valuation, NRI help).
 alter table public.enquiries add column if not exists offer_amount numeric(14, 0) check (offer_amount > 0);
-alter table public.enquiries add column if not exists service text check (service in ('loan', 'legal', 'agreement'));
+alter table public.enquiries add column if not exists service text;
+alter table public.enquiries drop constraint if exists enquiries_service_check;
+alter table public.enquiries add constraint enquiries_service_check
+  check (service in ('loan', 'legal', 'agreement', 'tenant_verification', 'movers', 'valuation', 'nri'));
 -- Deal tracker (admin only): where each lead is, and what it earned.
 alter table public.enquiries add column if not exists stage text not null default 'new'
   check (stage in ('new', 'contacted', 'visit', 'negotiating', 'won', 'lost'));

@@ -45,6 +45,8 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - Make an offer, and service requests: home loan help, advocate document check, rent agreement
 - Deal tracker for the admin: stages, deal value, commission, notes; deals and commission on the dashboard
 - Optional owner phone check by SMS code (OTP), "Phone verified" badge; recently viewed list
+- Builder projects (builder, RERA project number, possession, units) with a "New projects only" filter
+- More service requests: tenant police verification, packers and movers, property valuation, NRI help; video-call site visits
 
 **Owners**
 - Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)

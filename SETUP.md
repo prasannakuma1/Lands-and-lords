@@ -160,6 +160,10 @@ If anything fails, take a screenshot and share it.
 - **Enquiries → Deals** shows deals in progress and your commission this month and in total; **Dashboard** shows deals done and commission earned for the period.
 - **Offers** ("Make an offer" on sale listings) and **service requests** (home loan help, advocate document check, rent agreement) arrive in **Enquiries → New**. These services are leads for partners you choose (a bank or loan agent, an advocate, a stamp-paper vendor): agree a referral fee with them.
 
+**Builder projects**: builders post like owners: House → For sale → tick **"This is a new project by a builder"** and give the builder name, RERA project number, possession date and units, with floor plans as photos. Visitors see a **🏗 New project** badge and can filter **New projects only**. Check the RERA number on rera.ap.gov.in before approving.
+
+**More services (leads)**: tenant police verification, packers and movers, property valuation and NRI help also arrive in **Enquiries → New**. Site visits marked **video call** are for buyers living abroad or far away: do the visit on a WhatsApp video call.
+
 **For visitors** (nothing for you to do): sale listings have an **EMI calculator**, every listing has **What's nearby** (schools, hospitals, bus stops, railway stations, beaches, from OpenStreetMap), and **Compare** puts up to 3 properties side by side.
 
 **Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.

@@ -149,6 +149,7 @@ function composeDetails(category, deal, sp, english) {
   sp = sp || {};
   const parts = [];
   if (category === "house") {
+    if (sp.project) parts.push(sp.builder ? tr("New project by {builder}", { builder: sp.builder }) : tr("New project"));
     if (sp.bhk) parts.push(sp.bhk >= 5 ? "5+ BHK" : sp.bhk + " BHK");
     if (sp.kind && HOUSE_KINDS[sp.kind]) parts.push(tr(HOUSE_KINDS[sp.kind]));
     if (sp.sqft) parts.push(Number(sp.sqft).toLocaleString("en-IN") + " " + tr("sq ft"));
@@ -318,7 +319,7 @@ function stayCalendar(l, state, onChange) {
 
 /* ---- Filters (per category; kept on this device) ---- */
 const emptyFilters = () => ({
-  house: { price: {}, kinds: [], bhk: [], furnishing: [], tenants: [], facing: [], sqftMin: "", sqftMax: "", guests: "", stayFrom: "", stayTo: "", availNow: false, verified: false, video: false, recent: 0 },
+  house: { price: {}, kinds: [], bhk: [], furnishing: [], tenants: [], facing: [], sqftMin: "", sqftMax: "", guests: "", stayFrom: "", stayTo: "", availNow: false, verified: false, video: false, project: false, recent: 0 },
   land: { price: {}, kinds: [], facing: [], approval: [], sizeMin: "", sizeMax: "", verified: false, video: false, rated4: false, recent: 0 }
 });
 let filters = Object.assign(emptyFilters(), store.get("filters", {}));
@@ -331,6 +332,7 @@ function matchesFilters(l, f) {
   if (f.video && !hasVideo(l)) return false;
   if (f.recent && (!l.listed || Date.now() - new Date(l.listed) > f.recent * DAY)) return false;
   if (f.rated4 && !(ratingOf(l) && ratingOf(l).avg >= 4)) return false;
+  if (f.project && !(l.specs && l.specs.project)) return false;
   const p = f.price[l.deal];
   if (p && (num(p.min) || num(p.max))) {
     if (!l.priceValue) return false;
@@ -362,7 +364,7 @@ function activeFilterCount(cat) {
   Object.values(f.price).forEach(p => { if (num(p.min) || num(p.max)) n++; });
   ["kinds", "bhk", "furnishing", "tenants", "facing", "approval"].forEach(k => { if (f[k] && f[k].length) n++; });
   ["sqftMin", "sqftMax", "sizeMin", "sizeMax", "guests"].forEach(k => { if (num(f[k])) n++; });
-  if (f.verified) n++; if (f.video) n++; if (f.recent) n++; if (f.rated4) n++;
+  if (f.verified) n++; if (f.video) n++; if (f.recent) n++; if (f.rated4) n++; if (f.project) n++;
   if (f.availNow) n++; if (f.stayFrom && f.stayTo) n++;
   return n;
 }
@@ -522,6 +524,7 @@ function viewFilters() {
     b.setAttribute("aria-pressed", String(!!f[key])); return b;
   };
   xr.append(toggle(t("Verified only"), "verified"), toggle(t("With video tour"), "video"), toggle(t("Rated 4★ and above"), "rated4"));
+  if (category === "house") xr.append(toggle("🏗 " + t("New projects only"), "project"));
   [[7, t("Listed in last 7 days")], [30, t("Last 30 days")]].forEach(([d, label]) => {
     const b = btnEl(label, "pill-opt", () => { f.recent = f.recent === d ? 0 : d; viewFilters(); });
     b.setAttribute("aria-pressed", String(f.recent === d)); xr.append(b);
@@ -863,6 +866,7 @@ function openListing(id) {
   badges.append(el("span", "badge " + l.deal, dealLabel(l)), el("span", "badge", l.id));
   if (l.verified) badges.append(verifiedBadge());
   if (l.ownerVerified) badges.append(el("span", "badge phonev", "📱 " + t("Phone verified")));
+  if (l.specs && l.specs.project) badges.append(el("span", "badge proj", "🏗 " + t("New project")));
   if (hasVideo(l)) badges.append(el("span", "badge vid", "▶ " + t("Video tour")));
   if (isNew(l)) badges.append(el("span", "badge new", t("New")));
   const av = availabilityBadge(l); if (av) badges.prepend(av);
@@ -920,12 +924,18 @@ function openListing(id) {
   const guide = priceGuide(l);
   if (guide) s.append(guide);
   if (l.description) s.append(el("p", "desc", shownText(l, l.description)));
+  if (l.specs && l.specs.project) s.append(projectSection(l));
   if (l.boundaryShape) s.append(plotSection(l));
   const docs = docsSection(l);
   if (docs) s.append(docs);
   if (l.deal === "sale" && l.priceValue > 0) s.append(emiBox(l));
-  if (l.deal === "rent" && l.category === "house" && !l.sample && typeof sb !== "undefined" && sb)
-    s.append(serviceLink(t("Need a rent agreement? We prepare it for you."), "agreement", l));
+  if (!l.sample && typeof sb !== "undefined" && sb) {
+    const help = el("div", "help-links");
+    if (l.deal === "rent" && l.category === "house") help.append(serviceLink(t("Need a rent agreement? We prepare it for you."), "agreement", l),
+      serviceLink(t("Moving in? Packers and movers"), "movers", l), serviceLink(t("Tenant police verification help"), "tenant_verification", l));
+    if (l.deal === "sale") help.append(serviceLink(t("Living abroad? NRI help and video-call site visits"), "nri", l));
+    if (help.childNodes.length) s.append(help);
+  }
   s.append(nearbySection(l));
   if (!l.sample && typeof sb !== "undefined" && sb) s.append(reviewsSection(l));
 
@@ -1024,6 +1034,33 @@ function openListing(id) {
   s.append(c);
   s.hidden = false;
 }
+/* ---- Builder projects (house for sale marked as a new project) ---- */
+function possessionText(v) {
+  if (!v) return "";
+  if (v === "ready") return t("Ready to move");
+  const d = new Date(v + "-01T12:00:00");
+  return isNaN(d) ? v : d.toLocaleDateString(LOCALE, { month: "short", year: "numeric" });
+}
+function projectSection(l) {
+  const sp = l.specs || {};
+  const sec = el("section", "docs project");
+  sec.append(el("h3", "", "🏗 " + t("Project details")));
+  const ul = el("ul", "doc-list");
+  const row = (k, v) => { if (!v) return; const li = el("li", "doc"); li.append(el("span", "doc-ico", "•"), el("span", "doc-name", k), el("span", "doc-st strong", v)); ul.append(li); };
+  row(t("Builder / developer"), shownText(l, sp.builder || ""));
+  row(t("RERA project number"), sp.rera || t("Not given"));
+  row(t("Possession"), possessionText(sp.possession));
+  row(t("Units available"), shownText(l, sp.units || ""));
+  sec.append(ul);
+  if (sp.rera) {
+    const a = el("a", "linkish service-link", t("Check the project on the AP RERA website") + " →");
+    a.href = "https://rera.ap.gov.in/"; a.target = "_blank"; a.rel = "noopener";
+    sec.append(a);
+  }
+  sec.append(el("p", "msg soft", t("Ask us for the floor plans, price list and payment plan.")));
+  return sec;
+}
+
 /* ---- Plot boundary (drawn by the owner on the satellite map) ---- */
 const SQ_M_TO_SQYD = 1.19599, M_TO_FT = 3.28084;
 /* Area in square metres of an outline given as [x, y] metres. */
@@ -1334,6 +1371,8 @@ function viewCompare() {
     [t("Approval"), l => APPROVAL[sp(l).approval] && sp(l).approval !== "unsure" ? t(APPROVAL[sp(l).approval]) : ""],
     [t("Sleeps"), l => l.deal === "bnb" && sp(l).guests ? String(sp(l).guests) : ""],
     [t("Availability"), l => l.deal === "bnb" ? (occupiedUntil(l) ? t("Occupied until {when}", { when: fmtDateTime(occupiedUntil(l)) }) : t("Available now")) : ""],
+    [t("Builder / developer"), l => sp(l).project ? shownText(l, sp(l).builder || "") : ""],
+    [t("Possession"), l => sp(l).project ? possessionText(sp(l).possession) : ""],
     [t("Plot shape"), l => l.boundaryShape ? t("Drawn on map") + " · " + Math.round(shapeArea(l.boundaryShape) * SQ_M_TO_SQYD).toLocaleString("en-IN") + " " + t("sq yd") : ""],
     [t("Documents"), l => { const d = docsSummary(l); return d ? d : ""; }],
     [t("Rating"), l => ratingOf(l) ? "★ " + ratingOf(l).avg.toFixed(1) + " (" + ratingOf(l).n + ")" : ""],
@@ -1494,6 +1533,7 @@ function listCard(l) {
   if (l.verified) tags.append(verifiedBadge());
   if (hasVideo(l)) tags.append(el("span", "badge vid", "▶ " + t("Video")));
   if (isNew(l)) tags.append(el("span", "badge new", t("New")));
+  if (l.specs && l.specs.project) tags.append(el("span", "badge proj", "🏗 " + t("New project")));
   const av = availabilityBadge(l); if (av) tags.prepend(av);
   txt.append(tags, el("strong", "", shownText(l, l.title)), el("span", "lcard-area", shownText(l, l.area)));
   const det = detailsOf(l);

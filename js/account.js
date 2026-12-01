@@ -218,7 +218,7 @@ function viewHome() {
   const due = el("p", "note"); due.hidden = true; body.append(due);
   body.append(btnEl(t("Post a property"), "btn wa", startPost));
   const mine = btnEl(t("My listings"), "btn", viewMine);
-  body.append(mine);
+  body.append(mine, serviceLink(t("Not sure what price to ask? Get a valuation"), "valuation", null));
   const soon = new Date(Date.now() + 3 * DAY).toISOString();
   sb.from("listings").select("id").eq("owner_id", session.user.id).eq("status", "active").lt("expires_at", soon)
     .then(({ data, error }) => { if (!error && data && data.length) { due.textContent = t("{n} of your listings need confirming: tap \"Still available\" in My listings, or they leave the map.", { n: data.length }); due.hidden = false; } });
@@ -401,6 +401,32 @@ function renderSpecFields(box) {
     box.append(select("kind", LAND_KINDS, t("Land type")));
     box.append(two(number("size", t("Land size"), "200"), fieldOf(t("Unit"), unit)));
     box.append(two(select("facing", FACING, t("Facing")), select("approval", APPROVAL, t("Approval"))));
+  }
+  // Builder projects (new construction, house for sale).
+  if (draft.category === "house" && draft.deal === "sale") {
+    const pj = inp("input", { type: "checkbox", id: "f_project", checked: !!sp.project });
+    const pjRow = el("label", "check"); pjRow.append(pj, document.createTextNode(" " + t("This is a new project by a builder")));
+    const pjBox = el("div", "stack");
+    const text = (key, label, ph, max) => {
+      const n = inp("input", { id: "f_" + key, maxLength: max || 60, value: sp[key] || "", placeholder: ph || "" });
+      n.addEventListener("input", () => { sp[key] = n.value.trim() || undefined; });
+      return fieldOf(label, n);
+    };
+    const poss = inp("select", { id: "f_possession" });
+    const months = { ready: t("Ready to move") };
+    for (let i = 3; i <= 48; i += 3) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + i); months[d.toISOString().slice(0, 7)] = d.toLocaleDateString(LOCALE, { month: "short", year: "numeric" }); }
+    poss.textContent = ""; poss.append(Object.assign(el("option", "", t("Choose")), { value: "" }));
+    Object.entries(months).forEach(([k, v]) => poss.append(Object.assign(el("option", "", v), { value: k })));
+    if (sp.possession && !months[sp.possession]) poss.append(Object.assign(el("option", "", sp.possession), { value: sp.possession }));
+    poss.value = sp.possession || "";
+    poss.addEventListener("change", () => { sp.possession = poss.value || undefined; });
+    const r1 = el("div", "two"); r1.append(text("builder", t("Builder / developer"), t("e.g. Sri Sai Constructions")), text("rera", t("RERA project number"), "P02400012345", 40));
+    const r2 = el("div", "two"); r2.append(fieldOf(t("Possession"), poss), text("units", t("Units available"), t("e.g. 2 & 3 BHK, 1,150–1,650 sq ft"), 80));
+    pjBox.append(r1, r2, el("p", "msg soft", t("Add floor plans and the brochure page as photos below.")));
+    const showPj = () => { pjBox.hidden = !pj.checked; };
+    pj.addEventListener("change", () => { if (pj.checked) sp.project = true; else { delete sp.project; } showPj(); });
+    showPj();
+    box.append(pjRow, pjBox);
   }
   const extra = inp("input", { id: "f_extra", maxLength: 60, value: sp.extra || "", placeholder: draft.category === "house" ? t("e.g. 2nd floor, lift, car parking") : t("e.g. 40 ft road, corner plot") });
   extra.addEventListener("input", () => { sp.extra = extra.value || undefined; });
@@ -616,6 +642,7 @@ function viewPost() {
     if (!sp.kind) return fail(draft.category === "house" ? t("Choose the house type.") : t("Choose the land type."));
     if (draft.category === "house" && !sp.bhk && sp.kind !== "portion") return fail(t("Choose the number of bedrooms (BHK)."));
     if (draft.category === "land" && !sp.size) return fail(t("Enter the land size."));
+    if (sp.project && !(sp.builder || "").trim()) return fail(t("Enter the builder's name."));
     if (draft.lat == null) return fail(t("Set the location of the property on the map."));
     const ph = digits(draft.ownerPhone);
     if (ph.length < 10 || ph.length > 13) return fail(t("Enter your 10-digit phone number."));
@@ -627,7 +654,7 @@ function viewPost() {
       send.textContent = t("Post without video");
       return;
     }
-    if (!isDirect(draft) && [draft.title, draft.area, sp.extra, draft.description].some(v => findContacts(v).length))
+    if (!isDirect(draft) && [draft.title, draft.area, sp.extra, sp.builder, sp.units, draft.description].some(v => findContacts(v).length))
       return fail(t("Please remove phone numbers, emails and links from the listing text. Put your number only in \"Your phone\"."));
     for (const f of draft.files) if (f.size > 25 * 1024 * 1024) return fail(t("One photo is very large (over 25 MB). Please choose a smaller one."));
     send.disabled = true;
@@ -910,6 +937,10 @@ async function viewMine() {
     if (r.status === "active" || r.status === "pending") acts.append(closeButton(r, viewMine));
     if (r.status === "closed") acts.append(reopenButton(r, viewMine));
     if (r.deal === "bnb" && r.status !== "closed") acts.append(availabilityButton(r, viewMine));
+    if (r.deal === "rent" && r.category === "house" && r.status !== "rejected") {
+      const tv = btnEl(t("Tenant police verification"), "btn small", () => viewService("tenant_verification", rowToListing(r)));
+      acts.append(tv);
+    }
     const rvc = reviewsBy.get(r.id);
     if (rvc) acts.append(btnEl(rvc.open ? t("Reviews ({n}) · {k} to answer", { n: rvc.n, k: rvc.open }) : t("Reviews ({n})", { n: rvc.n }), "btn small", () => viewOwnerReviews(r)));
     if (r.status === "active" && !expired && !featured) {
@@ -996,6 +1027,8 @@ function viewBookVisit(l) {
     const b = btnEl(label, "pill-opt", () => { slot = k; slots.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); });
     b.setAttribute("aria-pressed", "false"); slots.append(b);
   });
+  const video = inp("input", { type: "checkbox" });
+  const videoRow = el("label", "check"); videoRow.append(video, document.createTextNode(" " + t("Visit by video call (if you live abroad or far away)")));
   const who = contactFields();
   const msg = el("p", "msg"); msg.setAttribute("role", "alert");
   const go = btnEl(t("Request visit"), "btn wa", async () => {
@@ -1004,14 +1037,14 @@ function viewBookVisit(l) {
     if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
     if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
     go.disabled = true; say(msg, "soft", t("Sending..."));
-    const res = await saveRequest({ kind: "visit", listing_id: l.id, visit_date: day, visit_slot: slot, name: who.name.value.trim(), phone: who.phone.value.trim(),
-      message: "Site visit: " + l.title + ", " + l.area + " (" + l.price + ")" });
+    const res = await saveRequest({ kind: "visit", listing_id: l.id, visit_date: day, visit_slot: slot + (video.checked ? " · video call" : ""), name: who.name.value.trim(), phone: who.phone.value.trim(),
+      message: (video.checked ? "Video-call site visit: " : "Site visit: ") + l.title + ", " + l.area + " (" + l.price + ")" });
     if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
     body.textContent = "";
     body.append(el("p", "msg ok", t("Visit requested for {day}, {slot}. We will call you to confirm.", { day: new Date(day + "T12:00:00").toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long" }), slot: t(slot) })));
     body.append(btnEl(t("Done"), "btn", closePanel));
   });
-  body.append(el("span", "field-label", t("Day")), days, el("span", "field-label", t("Time")), slots, who.row, msg, go);
+  body.append(el("span", "field-label", t("Day")), days, el("span", "field-label", t("Time")), slots, videoRow, who.row, msg, go);
 }
 /* ---- Make an offer (sale) ---- */
 function viewOffer(l) {
@@ -1044,7 +1077,11 @@ function viewOffer(l) {
 const SERVICES = {
   loan: ["Home loan help", "We put you in touch with home loan partners and help with the paperwork."],
   legal: ["Document check by an advocate", "An advocate checks the title deed, EC and link documents and tells you about any risk before you pay."],
-  agreement: ["Rent agreement", "We prepare the rent agreement for you and the owner."]
+  agreement: ["Rent agreement", "We prepare the rent agreement for you and the owner."],
+  tenant_verification: ["Tenant police verification", "We help owners and tenants fill in and submit the police verification form for a new tenant."],
+  movers: ["Packers and movers", "We arrange packers and movers for your move and get you a quote."],
+  valuation: ["Property valuation", "We estimate a fair price for your property from recent listings in the area and a site visit."],
+  nri: ["NRI help", "Living abroad? We show you properties on a video call, help with power of attorney and handle the paperwork with you."]
 };
 function viewService(kind, l) {
   if (!sb) { toast(t("Could not send. Please WhatsApp or call us instead.")); return; }

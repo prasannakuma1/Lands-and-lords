@@ -436,7 +436,10 @@ async function enquiryCreated(id: string) {
   if (!e || e.notified_at || e.status !== "new") return json({ ok: true });
   if (Date.now() - new Date(e.created_at).getTime() > 30 * 60 * 1000) return json({ ok: true });
   await serverDb.from("enquiries").update({ notified_at: new Date().toISOString() }).eq("id", id);
-  const SERVICE: Record<string, string> = { loan: "Home loan help", legal: "Document check by advocate", agreement: "Rent agreement" };
+  const SERVICE: Record<string, string> = {
+    loan: "Home loan help", legal: "Document check by advocate", agreement: "Rent agreement",
+    tenant_verification: "Tenant police verification", movers: "Packers and movers", valuation: "Property valuation", nri: "NRI help",
+  };
   const what = e.kind === "visit" ? "Site visit booked" : e.kind === "alert" ? "New alert request" : e.kind === "booking" ? "BnB booking request"
     : e.kind === "offer" ? "New offer" : e.kind === "service" ? `Service request: ${SERVICE[e.service] || e.service}` : "New enquiry";
   await sendAlert(`${what}: ${e.name}${e.listing_id ? " · " + e.listing_id : ""}`, [

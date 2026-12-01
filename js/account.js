@@ -51,7 +51,14 @@ async function loadFromSupabase() {
     contactRows = b.data || [];
   }
   const contacts = new Map(contactRows.map(c => [c.listing_id, c]));
-  return rows.map(r => rowToListing(r, contacts.get(r.id)));
+  // BnB: occupied periods from now on (for "Occupied until" and the calendar).
+  const bnbIds = rows.filter(r => r.deal === "bnb").map(r => r.id);
+  const blocks = new Map();
+  if (bnbIds.length) {
+    const bl = await sb.from("bnb_blocks").select("listing_id,starts_at,ends_at").in("listing_id", bnbIds).gt("ends_at", new Date().toISOString()).order("starts_at");
+    (bl.data || []).forEach(b => { if (!blocks.has(b.listing_id)) blocks.set(b.listing_id, []); blocks.get(b.listing_id).push(b); });
+  }
+  return rows.map(r => Object.assign(rowToListing(r, contacts.get(r.id)), { blocks: blocks.get(r.id) || [] }));
 }
 async function reloadListings() {
   listings = await loadListings(true);
@@ -735,6 +742,7 @@ async function viewMine() {
     if (r.status === "active" && !expired) acts.append(btnEl(t("View on map"), "btn small", () => { closePanel(); focusListing(r.public_id); }));
     if (r.status === "active" || r.status === "pending") acts.append(closeButton(r, viewMine));
     if (r.status === "closed") acts.append(reopenButton(r, viewMine));
+    if (r.deal === "bnb" && r.status !== "closed") acts.append(availabilityButton(r, viewMine));
     let armed = false;
     const del = btnEl(t("Delete"), "btn small danger", async () => {
       if (!armed) { armed = true; del.textContent = t("Tap again to delete"); return; }
@@ -800,6 +808,80 @@ function viewBookVisit(l) {
   });
   body.append(el("span", "field-label", t("Day")), days, el("span", "field-label", t("Time")), slots, who.row, msg, go);
 }
+/* ---- BnB: booking request (visitor) and availability (owner / admin) ---- */
+function viewBookStay(l, st) {
+  const body = openPanel(t("Request to book"));
+  const nights = Math.round((atHour(st.to, 12) - atHour(st.from, 12)) / DAY);
+  const card = el("div", "item");
+  card.append(el("h3", "", shownText(l, l.title)), el("p", "", shownText(l, l.area) + " · " + l.id));
+  const dl = (a, b) => { const r = el("div", "row spread"); r.append(el("span", "", a), el("strong", "", b)); return r; };
+  card.append(dl(t("Check-in"), atHour(st.from, CHECKIN_HOUR).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })));
+  card.append(dl(t("Check-out"), atHour(st.to, CHECKOUT_HOUR).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })));
+  card.append(dl(t("Guests"), String(st.guests)));
+  if (l.priceValue) card.append(dl(inr(l.priceValue) + " × " + (nights === 1 ? t("1 night") : t("{n} nights", { n: nights })), inr(l.priceValue * nights)));
+  body.append(card, el("p", "msg soft", t("No payment now. {app} checks with the host and confirms on WhatsApp.", { app: CONFIG.appName })));
+  const who = contactFields();
+  const msg = el("p", "msg"); msg.setAttribute("role", "alert");
+  const go = btnEl(t("Send booking request"), "btn wa", async () => {
+    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
+    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    const res = await saveRequest({ kind: "booking", listing_id: l.id, stay_from: st.from, stay_to: st.to, guests: st.guests,
+      name: who.name.value.trim(), phone: who.phone.value.trim(),
+      message: "BnB booking: " + l.title + ", " + l.area + ", " + st.from + " to " + st.to + " (" + nights + " nights), " + st.guests + " guests" + (l.priceValue ? ", total " + inr(l.priceValue * nights) : "") });
+    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    body.textContent = "";
+    body.append(el("p", "msg ok", t("Booking request sent. We will confirm on WhatsApp soon.")));
+    body.append(waButton(t("WhatsApp us"), CONFIG.whatsappNumber, () => "Hi " + CONFIG.appName + ", I just requested " + l.id + " from " + st.from + " to " + st.to + " for " + st.guests + " guests."), btnEl(t("Done"), "btn", closePanel));
+  });
+  body.append(who.row, msg, go);
+}
+function availabilityButton(r, back) {
+  const b = btnEl("", "btn small", () => viewAvailability(r, back));
+  b.append(icon("calendar"), document.createTextNode(t("Availability")));
+  return b;
+}
+async function viewAvailability(r, back) {
+  const body = openPanel(t("Availability · {id}", { id: r.public_id || "" }));
+  body.append(el("p", "msg soft", t("Mark the dates your stay is occupied. Guests then see \"Occupied until...\" and cannot request those nights. Check-in is from 2 PM and check-out by 11 AM.")));
+  const list = el("div", "stack");
+  const msg = el("p", "msg soft", t("Loading..."));
+  body.append(msg, list);
+  const { data, error } = await sb.from("bnb_blocks").select("id,starts_at,ends_at").eq("listing_id", r.id).gt("ends_at", new Date().toISOString()).order("starts_at");
+  if (error) { say(msg, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", back)); return; }
+  msg.textContent = data.length ? t("Occupied:") : t("No occupied dates. The stay shows as available.");
+  data.forEach(bk => {
+    const row = el("div", "item row spread");
+    row.append(el("span", "", fmtDateTime(bk.starts_at) + " → " + fmtDateTime(bk.ends_at)));
+    const del = btnEl(t("Free these dates"), "btn small danger", async () => {
+      del.disabled = true;
+      const res = await sb.from("bnb_blocks").delete().eq("id", bk.id);
+      if (res.error) { del.disabled = false; toast(t("Could not update. Try again.")); return; }
+      reloadListings(); viewAvailability(r, back);
+    });
+    row.append(del); list.append(row);
+  });
+  // Add an occupied period: from now (or a date) until check-out time.
+  const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+  const fromD = inp("input", { type: "date", value: todayStr(), min: todayStr() });
+  const fromT = inp("input", { type: "time", value: now.toISOString().slice(11, 16) });
+  const toD = inp("input", { type: "date", value: addDays(todayStr(), 1), min: todayStr() });
+  const toT = inp("input", { type: "time", value: "11:00" });
+  const r1 = el("div", "two"); r1.append(fieldOf(t("Occupied from (date)"), fromD), fieldOf(t("Time"), fromT));
+  const r2 = el("div", "two"); r2.append(fieldOf(t("Until (date)"), toD), fieldOf(t("Time"), toT));
+  const amsg = el("p", "msg"); amsg.setAttribute("role", "alert");
+  const add = btnEl(t("Mark as occupied"), "btn wa", async () => {
+    const s = new Date(fromD.value + "T" + (fromT.value || "14:00")), e = new Date(toD.value + "T" + (toT.value || "11:00"));
+    if (!(e > s)) { say(amsg, "err", t("The end must be after the start.")); return; }
+    add.disabled = true;
+    const res = await sb.from("bnb_blocks").insert({ listing_id: r.id, starts_at: s.toISOString(), ends_at: e.toISOString() });
+    if (res.error) { add.disabled = false; say(amsg, "err", t("Could not save. Run the latest supabase/schema.sql first.")); return; }
+    toast(t("Saved. Guests now see it as occupied until {when}.", { when: fmtDateTime(e) }));
+    reloadListings(); viewAvailability(r, back);
+  });
+  body.append(el("span", "field-label", t("Add occupied dates")), r1, r2, amsg, add, btnEl(t("Back"), "btn quiet", back));
+}
+
 function viewAlert() {
   if (!sb) { toast(t("Alerts need the online database.")); return; }
   const body = openPanel(t("Alert me"));

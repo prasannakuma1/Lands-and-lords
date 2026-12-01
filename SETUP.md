@@ -124,6 +124,12 @@ If anything fails, take a screenshot and share it.
    Tap **Mark handled** when finished.
 3. **Review listings → Expiring**: listings that leave the map within 3 days. Tap **Ask owner** to WhatsApp the owner, then **Still available** (keeps it live) or **Mark as rented/sold**.
 
+**BnB stays (works like Airbnb)**
+- Guests see **Available now** or **Occupied until (date, time)**, pick dates on a calendar (booked nights are crossed out) and tap **Request to book**. Check-in is from 2 PM, check-out by 11 AM.
+- Requests appear in **Enquiries → BnB bookings**. Check with the host, then tap **Confirm & block dates**: those nights show as occupied straight away.
+- Owners (and you) can also mark occupied dates themselves: **My listings → Availability** (or **Review listings → Live → Availability**).
+- Free stays are shown first; occupied ones look faded on the map.
+
 **Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.
 
 **How long listings stay live** (then the owner must tap "Still available"):

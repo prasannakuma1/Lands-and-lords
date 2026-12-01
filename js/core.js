@@ -196,9 +196,90 @@ const store = {
   set(k, v) { try { localStorage.setItem("landsnlords." + k, JSON.stringify(v)); } catch (e) {} }
 };
 
+/* ---- BnB availability, like Airbnb: check-in from 2 PM, check-out by 11 AM ---- */
+const CHECKIN_HOUR = 14, CHECKOUT_HOUR = 11;
+function dayStr(d) { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 10); }
+const atHour = (iso, h) => new Date(iso + "T" + String(h).padStart(2, "0") + ":00:00");
+function addDays(iso, n) { const d = atHour(iso, 12); d.setDate(d.getDate() + n); return dayStr(d); }
+const todayStr = () => dayStr(Date.now());
+const blocksOf = l => (l.blocks || []).map(b => [new Date(b.starts_at), new Date(b.ends_at)]);
+/* A night (check-in day iso) is free when no occupied period overlaps 2 PM that day to 11 AM next day. */
+function nightFree(l, iso) {
+  const s = atHour(iso, CHECKIN_HOUR), e = atHour(addDays(iso, 1), CHECKOUT_HOUR);
+  return !blocksOf(l).some(([a, b]) => a < e && b > s);
+}
+function rangeFree(l, from, to) { for (let d = from; d < to; d = addDays(d, 1)) if (!nightFree(l, d)) return false; return true; }
+/* When the stay becomes free again, if it is occupied right now (joining back-to-back bookings). */
+function occupiedUntil(l) {
+  if (!l || l.deal !== "bnb") return null;
+  const now = Date.now();
+  let end = null;
+  blocksOf(l).sort((x, y) => x[0] - y[0]).forEach(([a, b]) => {
+    if (end === null) { if (a <= now && b > now) end = b; }
+    else if (a <= end && b > end) end = b;
+  });
+  return end;
+}
+const fmtDateTime = d => new Date(d).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+function availabilityBadge(l) {
+  if (l.deal !== "bnb" || l.sample) return null;
+  const until = occupiedUntil(l);
+  return until ? el("span", "badge busy", t("Occupied until {when}", { when: fmtDateTime(until) })) : el("span", "badge free", t("Available now"));
+}
+/* Available stays first; everything else keeps its order. */
+const availRank = l => (l.deal === "bnb" && occupiedUntil(l) ? 1 : 0);
+const availableFirst = items => items.map((l, i) => [l, i]).sort((a, b) => availRank(a[0]) - availRank(b[0]) || a[1] - b[1]).map(x => x[0]);
+const monthStart = iso => iso.slice(0, 8) + "01";
+function shiftMonth(iso, n) { const d = atHour(monthStart(iso), 12); d.setMonth(d.getMonth() + n); return dayStr(d).slice(0, 8) + "01"; }
+/* Airbnb-style calendar: booked nights crossed out, pick check-in then check-out. */
+function stayCalendar(l, state, onChange) {
+  const wrap = el("div", "cal");
+  const render = () => {
+    wrap.textContent = "";
+    const head = el("div", "cal-head");
+    const first = atHour(state.month, 12);
+    const prev = btnEl("‹", "cal-nav", () => { state.month = shiftMonth(state.month, -1); render(); });
+    const next = btnEl("›", "cal-nav", () => { state.month = shiftMonth(state.month, 1); render(); });
+    prev.setAttribute("aria-label", t("Previous month")); next.setAttribute("aria-label", t("Next month"));
+    prev.disabled = state.month <= monthStart(todayStr());
+    head.append(prev, el("strong", "", first.toLocaleDateString(LOCALE, { month: "long", year: "numeric" })), next);
+    const grid = el("div", "cal-grid");
+    for (let i = 0; i < 7; i++) grid.append(el("span", "cal-dow", new Date(2023, 0, 1 + i).toLocaleDateString(LOCALE, { weekday: "narrow" })));
+    for (let i = 0; i < first.getDay(); i++) grid.append(el("span"));
+    const today = todayStr();
+    for (let d = state.month; d.slice(0, 7) === state.month.slice(0, 7); d = addDays(d, 1)) {
+      const iso = d;
+      const past = iso < today, free = nightFree(l, iso);
+      const asCheckout = state.from && !state.to && iso > state.from && rangeFree(l, state.from, iso);
+      const b = btnEl(String(Number(iso.slice(8))), "cal-day", () => {
+        if (state.from && !state.to && iso > state.from) {
+          if (rangeFree(l, state.from, iso)) { state.to = iso; render(); onChange(); }
+          else toast(t("Some nights in between are booked. Choose other dates."));
+          return;
+        }
+        if (!free) { toast(t("This night is booked.")); return; }
+        state.from = iso; state.to = null; render(); onChange();
+      });
+      b.setAttribute("aria-label", atHour(iso, 12).toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long" }) + (free ? "" : " · " + t("Booked")));
+      if (past) { b.disabled = true; b.classList.add("past"); }
+      else if (!free && !asCheckout) b.classList.add("busy");
+      if (iso === state.from) b.classList.add("sel", "start");
+      if (iso === state.to) b.classList.add("sel", "end");
+      if (state.from && state.to && iso > state.from && iso < state.to) b.classList.add("inrange");
+      grid.append(b);
+    }
+    const foot = el("div", "cal-foot");
+    foot.append(el("span", "cal-key busy-key", t("Booked")));
+    if (state.from) foot.append(btnEl(t("Clear dates"), "linkish", () => { state.from = null; state.to = null; render(); onChange(); }));
+    wrap.append(head, grid, foot);
+  };
+  render();
+  return wrap;
+}
+
 /* ---- Filters (per category; kept on this device) ---- */
 const emptyFilters = () => ({
-  house: { price: {}, kinds: [], bhk: [], furnishing: [], tenants: [], facing: [], sqftMin: "", sqftMax: "", guests: "", verified: false, video: false, recent: 0 },
+  house: { price: {}, kinds: [], bhk: [], furnishing: [], tenants: [], facing: [], sqftMin: "", sqftMax: "", guests: "", stayFrom: "", stayTo: "", availNow: false, verified: false, video: false, recent: 0 },
   land: { price: {}, kinds: [], facing: [], approval: [], sizeMin: "", sizeMax: "", verified: false, video: false, recent: 0 }
 });
 let filters = Object.assign(emptyFilters(), store.get("filters", {}));
@@ -225,6 +306,8 @@ function matchesFilters(l, f) {
     if (num(f.sqftMin) && !(sp.sqft >= num(f.sqftMin))) return false;
     if (num(f.sqftMax) && !(sp.sqft <= num(f.sqftMax))) return false;
     if (num(f.guests) && l.deal === "bnb" && !(sp.guests >= num(f.guests))) return false;
+    if (l.deal === "bnb" && f.availNow && occupiedUntil(l)) return false;
+    if (l.deal === "bnb" && f.stayFrom && f.stayTo && f.stayTo > f.stayFrom && !rangeFree(l, f.stayFrom, f.stayTo)) return false;
   } else {
     if (f.approval.length && !f.approval.includes(sp.approval)) return false;
     const yd = landSqyd(sp);
@@ -240,6 +323,7 @@ function activeFilterCount(cat) {
   ["kinds", "bhk", "furnishing", "tenants", "facing", "approval"].forEach(k => { if (f[k] && f[k].length) n++; });
   ["sqftMin", "sqftMax", "sizeMin", "sizeMax", "guests"].forEach(k => { if (num(f[k])) n++; });
   if (f.verified) n++; if (f.video) n++; if (f.recent) n++;
+  if (f.availNow) n++; if (f.stayFrom && f.stayTo) n++;
   return n;
 }
 const isExpired = l => l.expiresAt && new Date(l.expiresAt) <= Date.now();
@@ -373,6 +457,14 @@ function viewFilters() {
       const g = inp("input", { type: "number", min: 1, max: 30, value: f.guests || "", placeholder: t("Any") });
       g.addEventListener("input", () => { f.guests = g.value; update(); });
       body.append(fieldOf(t("Guests (BnB), at least"), g));
+      // BnB: only stays free on my dates, or free right now.
+      const dr = el("div", "two");
+      const mk = key => { const n = inp("input", { type: "date", min: todayStr(), value: f[key] || "" }); n.addEventListener("change", () => { f[key] = n.value; update(); }); return n; };
+      dr.append(fieldOf(t("BnB check-in"), mk("stayFrom")), fieldOf(t("BnB check-out"), mk("stayTo")));
+      body.append(dr);
+      const an = btnEl(t("Available now only"), "pill-opt", () => { f.availNow = !f.availNow; an.setAttribute("aria-pressed", String(f.availNow)); update(); });
+      an.setAttribute("aria-pressed", String(!!f.availNow));
+      const anr = el("div", "pills"); anr.append(an); body.append(anr);
     }
   } else {
     body.append(pillGroup(t("Type"), mapLabels(LAND_KINDS), f.kinds, update));
@@ -581,7 +673,7 @@ function afterFilter() {
 function pinIcon(l, on) {
   return L.divIcon({
     className: "pin-wrap",
-    html: '<div class="pin ' + l.deal + (on ? " on" : "") + '"><b>' + DEALS[l.deal].letter + "</b></div>",
+    html: '<div class="pin ' + l.deal + (on ? " on" : "") + (occupiedUntil(l) ? " busy" : "") + '"><b>' + DEALS[l.deal].letter + "</b></div>",
     iconSize: [30, 30], iconAnchor: [15, 36]
   });
 }
@@ -701,6 +793,7 @@ function videoPlayer(src, title) {
 }
 
 /* ---- Listing card ---- */
+const stayState = { id: null, from: null, to: null, guests: 2, month: null };
 function openListing(id) {
   const l = listings.find(x => x.id === id);
   if (!l) return;
@@ -724,6 +817,7 @@ function openListing(id) {
   if (l.verified) badges.append(verifiedBadge());
   if (hasVideo(l)) badges.append(el("span", "badge vid", "▶ " + t("Video tour")));
   if (isNew(l)) badges.append(el("span", "badge new", t("New")));
+  const av = availabilityBadge(l); if (av) badges.prepend(av);
   if (l.sample) badges.append(el("span", "badge sample", t("Sample listing")));
   const age = ageText(l.listed);
   hl.append(badges, el("h2", "", shownText(l, l.title)), el("p", "where", shownText(l, l.area)));
@@ -794,32 +888,47 @@ function openListing(id) {
     // The owner's name and number are never sent to the visitor's browser.
     const stay = l.deal === "bnb";
     const base = "Hi, I'm interested in " + l.id + ": " + l.title + ", " + l.area + (l.price ? " (" + l.price + ")" : "") + ".";
-    let fIn, fOut, fGuests;
+    const st = stayState;
     if (stay) {
-      const form = el("div", "stay");
-      const field = (fid, label, type) => {
-        const lab = el("label", "", label), n = el("input");
-        n.type = type; n.id = fid; lab.append(n); form.append(lab); return n;
+      // Airbnb-style: status, calendar with booked nights crossed out, guests, total.
+      if (st.id !== l.id) Object.assign(st, { id: l.id, from: null, to: null, guests: 2, month: monthStart(todayStr()) });
+      const box = el("div", "stay-box");
+      const until = occupiedUntil(l);
+      box.append(el("p", "stay-status " + (until ? "busy" : "free"), until ? t("Occupied until {when}", { when: fmtDateTime(until) }) : t("Available now")));
+      box.append(el("p", "msg soft", t("Check-in from 2 PM · Check-out by 11 AM")));
+      const sum = el("div", "stay-sum");
+      const showSum = () => {
+        sum.textContent = "";
+        if (!st.from) { sum.append(el("span", "", t("Choose your check-in date."))); return; }
+        if (!st.to) { sum.append(el("span", "", t("Now choose your check-out date."))); return; }
+        const nights = Math.round((atHour(st.to, 12) - atHour(st.from, 12)) / DAY);
+        const dates = atHour(st.from, 12).toLocaleDateString(LOCALE, { day: "numeric", month: "short" }) + " → " + atHour(st.to, 12).toLocaleDateString(LOCALE, { day: "numeric", month: "short" });
+        sum.append(el("strong", "", dates + " · " + (nights === 1 ? t("1 night") : t("{n} nights", { n: nights }))));
+        if (l.priceValue) sum.append(el("span", "", inr(l.priceValue) + " × " + nights + " = " + inr(l.priceValue * nights)));
       };
-      fIn = field("stayIn", t("Check-in"), "date");
-      fOut = field("stayOut", t("Check-out"), "date");
-      fGuests = field("stayGuests", t("Guests"), "number");
-      const today = new Date(); today.setMinutes(today.getMinutes() - today.getTimezoneOffset());
-      fIn.min = fOut.min = today.toISOString().slice(0, 10);
-      fIn.addEventListener("change", () => { fOut.min = fIn.value || fIn.min; if (fOut.value && fOut.value <= fIn.value) fOut.value = ""; });
-      fGuests.min = "1"; fGuests.max = "30"; fGuests.value = "2";
-      c.append(form);
+      box.append(stayCalendar(l, st, showSum));
+      const g = inp("input", { type: "number", min: 1, max: 30, value: st.guests, id: "stayGuests" });
+      g.addEventListener("input", () => { st.guests = Math.max(1, Math.min(30, parseInt(g.value, 10) || 1)); });
+      const gr = el("div", "stay-guests"); gr.append(el("span", "", t("Guests")), g);
+      box.append(gr, sum);
+      showSum();
+      c.append(box);
     }
     const message = () => {
       if (!stay) return base + " Please share more details.";
-      if (!fIn.value || !fOut.value) { toast(t("Choose your check-in and check-out dates.")); return null; }
-      const nights = Math.round((new Date(fOut.value) - new Date(fIn.value)) / DAY);
-      if (!(nights > 0)) { toast(t("Check-out must be after check-in.")); return null; }
-      return base + " Booking request: " + fIn.value + " to " + fOut.value + " (" + nights + (nights === 1 ? " night" : " nights") + "), " + (parseInt(fGuests.value, 10) || 1) + " guests.";
+      if (!st.from || !st.to) { toast(t("Choose your check-in and check-out dates.")); return null; }
+      const nights = Math.round((atHour(st.to, 12) - atHour(st.from, 12)) / DAY);
+      return base + " Booking request: " + st.from + " to " + st.to + " (" + nights + (nights === 1 ? " night" : " nights") + "), " + st.guests + " guests.";
     };
-    btns.append(
-      waButton(t("WhatsApp"), CONFIG.whatsappNumber, message, tapped),
-      callButton(t("Call"), CONFIG.callNumber || CONFIG.whatsappNumber, tapped));
+    if (stay && !l.sample && typeof sb !== "undefined" && sb) {
+      const rb = el("button", "btn wa"); rb.type = "button";
+      rb.append(icon("calendar"), document.createTextNode(t("Request to book")));
+      rb.addEventListener("click", () => { if (!st.from || !st.to) { toast(t("Choose your check-in and check-out dates.")); return; } tapped(); viewBookStay(l, st); });
+      btns.append(rb);
+    }
+    const waStay = waButton(t("WhatsApp"), CONFIG.whatsappNumber, message, tapped);
+    if (stay && !l.sample && typeof sb !== "undefined" && sb) waStay.classList.remove("wa");
+    btns.append(waStay, callButton(t("Call"), CONFIG.callNumber || CONFIG.whatsappNumber, tapped));
     if (l.deal === "sale" && !l.sample && typeof sb !== "undefined" && sb) {
       const bv = el("button", "btn visit"); bv.type = "button";
       bv.append(icon("calendar"), document.createTextNode(t("Book a site visit")));
@@ -979,6 +1088,7 @@ function listCard(l) {
   if (l.verified) tags.append(verifiedBadge());
   if (hasVideo(l)) tags.append(el("span", "badge vid", "▶ " + t("Video")));
   if (isNew(l)) tags.append(el("span", "badge new", t("New")));
+  const av = availabilityBadge(l); if (av) tags.prepend(av);
   txt.append(tags, el("strong", "", shownText(l, l.title)), el("span", "lcard-area", shownText(l, l.area)));
   const det = detailsOf(l);
   if (det) txt.append(el("span", "lcard-area", shownText(l, det)));
@@ -1013,6 +1123,7 @@ function viewList(mode) {
     items = shown.slice().sort((a, b) => (a.priceValue == null) - (b.priceValue == null) || (up ? a.priceValue - b.priceValue : b.priceValue - a.priceValue));
     title = up ? t("Lowest price first") : t("Highest price first");
   }
+  items = availableFirst(items);
   const body = openPanel(title + " (" + items.length + ")");
   const tabs = el("div", "tabs");
   const savedCount = listings.filter(l => saved.has(l.id)).length;

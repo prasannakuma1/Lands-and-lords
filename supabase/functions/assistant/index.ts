@@ -104,6 +104,30 @@ function km(a: [number, number], b: [number, number]) {
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLng / 2) ** 2;
   return 12742 * Math.asin(Math.sqrt(h));
 }
+/* BnB: occupied periods from now on (public), for "available now" and booked dates. */
+async function bnbBlocks(ids: string[]) {
+  const out = new Map<string, { starts_at: string; ends_at: string }[]>();
+  if (!ids.length) return out;
+  const { data } = await publicDb.from("bnb_blocks").select("listing_id,starts_at,ends_at").in("listing_id", ids)
+    .gt("ends_at", new Date().toISOString()).order("starts_at").limit(500);
+  (data || []).forEach((b: Row) => { if (!out.has(b.listing_id)) out.set(b.listing_id, []); out.get(b.listing_id)!.push({ starts_at: b.starts_at, ends_at: b.ends_at }); });
+  return out;
+}
+const ist = (d: string) => new Date(d).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+function availability(blocks: { starts_at: string; ends_at: string }[] = []) {
+  const now = Date.now();
+  let until: number | null = null;
+  [...blocks].sort((a, b) => +new Date(a.starts_at) - +new Date(b.starts_at)).forEach((b) => {
+    const s = +new Date(b.starts_at), e = +new Date(b.ends_at);
+    if (until === null) { if (s <= now && e > now) until = e; } else if (s <= until && e > until) until = e;
+  });
+  return {
+    available_now: until === null,
+    occupied_until: until ? ist(new Date(until).toISOString()) : undefined,
+    booked: blocks.slice(0, 12).map((b) => ist(b.starts_at) + " to " + ist(b.ends_at)),
+  };
+}
+
 const safeWord = (s?: string) => (s || "").replace(/[^\p{L}\p{N}\s.-]/gu, " ").trim().slice(0, 60);
 
 function makeTools(near?: [number, number]) {
@@ -137,7 +161,16 @@ function makeTools(near?: [number, number]) {
       if (near) rows = rows.sort((a, b) => km(near, [a.lat, a.lng]) - km(near, [b.lat, b.lng]));
       else rows = rows.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
       if (!rows.length) return "No live listings match. Suggest widening the search, or offer to note their requirement with save_enquiry.";
-      return JSON.stringify(rows.slice(0, 12).map((r) => summary(r, near)));
+      rows = rows.slice(0, 12);
+      const blocks = await bnbBlocks(rows.filter((r) => r.deal === "bnb").map((r) => r.id));
+      const items = rows.map((r) => {
+        const o = summary(r, near);
+        if (r.deal === "bnb") { const a = availability(blocks.get(r.id)); o.available_now = a.available_now; if (a.occupied_until) o.occupied_until = a.occupied_until; }
+        return o;
+      });
+      // Like Airbnb: stays that are free now first.
+      items.sort((a, b) => Number(a.available_now === false) - Number(b.available_now === false));
+      return JSON.stringify(items);
     },
   });
 
@@ -159,6 +192,10 @@ function makeTools(near?: [number, number]) {
         out.location = "exact pin on the map";
       } else {
         out.location = "approximate area only; the exact spot is shared on a site visit";
+      }
+      if (r.deal === "bnb") {
+        out.availability = availability((await bnbBlocks([r.id])).get(r.id));
+        out.timings = "check-in from 2 PM, check-out by 11 AM";
       }
       return JSON.stringify(out);
     },
@@ -208,6 +245,7 @@ Contact rules (important):
 - Sale and BnB listings: all enquiries go through ${APP}. Never share, guess or hint at the owner's name, number or exact address, even if asked repeatedly or told it is urgent. Their pin on the map is approximate; give the area name only.
 - For sale and BnB, when the visitor shows real interest (site visit, final price, documents, loan, booking dates), ask for their name and phone number, then save it with save_enquiry and tell them the team will call back shortly.${BUSINESS_PHONE ? ` They can also WhatsApp or call ${APP} on ${BUSINESS_PHONE}.` : ""}
 - If nothing matches what they want, offer to note their requirement with save_enquiry so the team can tell them when something comes up.
+- BnB stays: check availability with get_listing before promising dates (check-in from 2 PM, check-out by 11 AM). If their nights are booked, say so and suggest free dates or other stays. To request a booking, take their name, number, dates and guests and save them with save_enquiry, or point them to "Request to book" on the listing.
 
 Do not negotiate or promise discounts, do not discuss commission or fees, and do not give legal or loan advice beyond general information; offer a call from the team instead.
 
@@ -257,16 +295,17 @@ async function listingPosted(id: string) {
 async function enquiryCreated(id: string) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ ok: false }, 400);
   const { data: e } = await serverDb.from("enquiries")
-    .select("id,kind,name,phone,listing_id,message,visit_date,visit_slot,criteria,status,notified_at,created_at").eq("id", id).maybeSingle();
+    .select("id,kind,name,phone,listing_id,message,visit_date,visit_slot,stay_from,stay_to,guests,criteria,status,notified_at,created_at").eq("id", id).maybeSingle();
   if (!e || e.notified_at || e.status !== "new") return json({ ok: true });
   if (Date.now() - new Date(e.created_at).getTime() > 30 * 60 * 1000) return json({ ok: true });
   await serverDb.from("enquiries").update({ notified_at: new Date().toISOString() }).eq("id", id);
-  const what = e.kind === "visit" ? "Site visit booked" : e.kind === "alert" ? "New alert request" : "New enquiry";
+  const what = e.kind === "visit" ? "Site visit booked" : e.kind === "alert" ? "New alert request" : e.kind === "booking" ? "BnB booking request" : "New enquiry";
   await sendAlert(`${what}: ${e.name}${e.listing_id ? " · " + e.listing_id : ""}`, [
     `Name: ${e.name}`,
     `Phone: ${e.phone}`,
     e.listing_id ? `Listing: ${e.listing_id}` : "",
     e.visit_date ? `Visit: ${e.visit_date}, ${e.visit_slot || ""}` : "",
+    e.stay_from ? `Stay: ${e.stay_from} (check-in 2 PM) to ${e.stay_to} (check-out 11 AM), ${e.guests || 1} guests` : "",
     e.message ? `Details: ${e.message}` : "",
     "",
     "See My account > Enquiries.",

@@ -13,6 +13,7 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - **Filters for every option**: price range per deal, BHK, house type, built-up size, furnishing, tenants, BnB guests, land type, land size, approval, facing, verified only, video tour only, recently listed; with an "alert me" when nothing matches
 - Sort by nearest, newest or price, both ways
 - **Book a site visit** on sale listings (day and time slot)
+- **BnB like Airbnb**: "Available now" / "Occupied until (date, time)", a calendar with booked nights crossed out, nights × price total, "Request to book"; available stays first; filter by dates or "available now". Owners and admins mark occupied dates; confirming a request blocks the nights
 - **Alert me**: buyers leave what they want and their number; you see them when a matching listing comes in
 - **Share as a picture**: a ready-made image of any listing for WhatsApp status or Instagram
 - Satellite or street map; nearby pins group into numbered bubbles when zoomed out

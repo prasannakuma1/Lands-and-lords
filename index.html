@@ -608,6 +608,37 @@ button.brand { border: 0; background: none; padding: 0; margin: 0; color: inheri
 .lcard-text .lcard-area + .lcard-area { font-size: 12.5px; }
 @media (max-width: 420px) { .lang-opt { font-size: 15px; padding: 12px 4px; } }
 
+/* ---------- BnB availability (Airbnb-style) ---------- */
+.badge.free { background: #d8f1e2; color: #0f5c31; }
+.badge.busy { background: #fdeccd; color: #6b4700; }
+.pin.busy { filter: saturate(.35) brightness(1.05); opacity: .75; }
+.stay-box { display: flex; flex-direction: column; gap: 10px; }
+.stay-status { margin: 0; font: 600 15px/1.3 var(--font-display); display: flex; align-items: center; gap: 8px; }
+.stay-status::before { content: ""; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.stay-status.free::before { background: #16a34a; } .stay-status.busy::before { background: #e8a317; }
+.cal { border: 1px solid var(--line); border-radius: 14px; padding: 10px; background: #fff; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.cal-head strong { font: 600 15px/1.2 var(--font-display); text-transform: capitalize; }
+.cal-nav { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: #fff; font-size: 20px; line-height: 1; display: grid; place-items: center; padding: 0; }
+.cal-nav:disabled { opacity: .3; cursor: default; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px 0; }
+.cal-dow { text-align: center; font-size: 11.5px; color: var(--ink-soft); padding: 4px 0; font-weight: 600; }
+.cal-day { height: 40px; border: 0; background: none; border-radius: 999px; font-size: 14px; font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; padding: 0; }
+.cal-day:hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.cal-day.past { color: #b8c4c4; cursor: default; }
+.cal-day.busy { color: #a3b0b0; text-decoration: line-through; }
+.cal-day.inrange { background: #e8eff0; border-radius: 0; }
+.cal-day.sel { background: var(--harbour); color: #fff; font-weight: 700; text-decoration: none; }
+.cal-foot { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; font-size: 12.5px; color: var(--ink-soft); }
+.cal-key.busy-key { text-decoration: line-through; }
+.cal-foot .linkish { background: none; color: var(--harbour); text-decoration: underline; font-weight: 600; font-size: 13px; padding: 4px 0; }
+.stay-guests { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 600; }
+.stay-guests input { width: 84px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font: inherit; font-size: 16px; text-align: center; }
+.stay-sum { display: flex; flex-direction: column; gap: 2px; font-size: 14px; background: #f1f6f6; border-radius: 12px; padding: 10px 12px; }
+.stay-sum strong { font-size: 15px; }
+.row.spread { justify-content: space-between; }
+.item.row { flex-direction: row; align-items: center; }
+
 /* ---------- Account panel extras ---------- */
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .field-label { font-size: 13px; color: var(--ink-soft); margin-bottom: -6px; }

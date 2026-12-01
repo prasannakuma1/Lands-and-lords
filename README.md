@@ -13,6 +13,7 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - **Filters for every option**: price range per deal, BHK, house type, built-up size, furnishing, tenants, BnB guests, land type, land size, approval, facing, verified only, video tour only, recently listed; with an "alert me" when nothing matches
 - Sort by nearest, newest or price, both ways
 - **Book a site visit** on sale listings (day and time slot)
+- **BnB like Airbnb**: "Available now" / "Occupied until (date, time)", a calendar with booked nights crossed out, nights × price total, "Request to book"; available stays first; filter by dates or "available now". Owners and admins mark occupied dates; confirming a request blocks the nights
 - **Alert me**: buyers leave what they want and their number; you see them when a matching listing comes in
 - **Share as a picture**: a ready-made image of any listing for WhatsApp status or Instagram
 - Satellite or street map; nearby pins group into numbered bubbles when zoomed out
@@ -31,7 +32,13 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - Commission guard: phone numbers, emails and WhatsApp links typed into sale or BnB listing text are refused when posting, flagged to the admin, and hidden from visitors
 - Share links to any listing
 - About page with how it works and a plain-language privacy note
-- Installable on phones (Add to Home screen), with a link-preview image for WhatsApp shares
+- Installable on iPhone and Android (Add to Home screen), works offline for pages already seen, with home-screen shortcuts and a link-preview image for WhatsApp shares
+- Star ratings and reviews on every listing, checked by the admin before they appear, with admin replies and a "Top rated" sort
+- Owners can reply to reviews (no contact details allowed on sale and BnB listings)
+- EMI calculator on sale listings; "What's nearby" (schools, hospitals, bus stops, stations, beaches) from OpenStreetMap
+- Compare up to 3 listings side by side (price per sq ft / sq yd, size, facing, rating and more)
+- Featured (paid) listings: shown first with a gold badge, set by the admin for 30 days
+- Phone notifications for "Alert me" (Web Push), sent when the admin approves a matching listing
 
 **Owners**
 - Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)
@@ -125,6 +132,7 @@ index.html              the page, styles and settings (CONFIG)
 js/                     the app code; i18n-te.js and i18n-hi.js are the Telugu and Hindi texts
 manifest.webmanifest    install-to-home-screen details
 icons/                  app icons and the link-preview image
+sw.js                   service worker (installable app, offline start)
 supabase/schema.sql     database tables, access rules, photo and video storage, enquiries
 SETUP.md                step-by-step setup guide
 supabase/functions/assistant/index.ts   the AI assistant (Supabase Edge Function)

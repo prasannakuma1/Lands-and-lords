@@ -11,11 +11,15 @@ const CLOSE_LABEL = { rent: "Mark as rented", sale: "Mark as sold", lease: "Mark
    hidden columns; owners and admins get it through exact_locations(). */
 const BASE_COLS = "id,public_id,owner_id,category,deal,title,area,lat,lng,price,details,description,video,photos,status,review_note,verified,reel,created_at";
 const LISTING_COLS = BASE_COLS + ",price_value,specs,expires_at,closed_reason,closed_at";
+const COL_SETS = [LISTING_COLS + ",featured_until", LISTING_COLS, BASE_COLS];
 /* Run a listings query with all columns; if the database is older than this app
    (supabase/schema.sql not re-run yet), run it again with the older columns. */
 async function listingsQuery(build, extra) {
-  let res = await build(sb.from("listings").select(LISTING_COLS + (extra || "")));
-  if (res.error && /price_value|specs|expires_at|closed_|column/i.test(res.error.message || "")) res = await build(sb.from("listings").select(BASE_COLS + (extra || "")), true);
+  let res;
+  for (let i = 0; i < COL_SETS.length; i++) {
+    res = await build(sb.from("listings").select(COL_SETS[i] + (extra || "")), i === COL_SETS.length - 1);
+    if (!(res.error && /price_value|specs|expires_at|closed_|featured|column/i.test(res.error.message || ""))) return res;
+  }
   return res;
 }
 const rowToListing = (r, c) => {
@@ -25,7 +29,7 @@ const rowToListing = (r, c) => {
     lat: r.lat, lng: r.lng, price: r.price || "", details: r.details || "", description: r.description || "",
     video: r.video || "", photos: (r.photos || []).filter(u => /^https:\/\//.test(u)), listed: r.created_at || "",
     verified: !!r.verified, reel: r.reel || "", specs: r.specs || {}, priceValue: r.price_value ? Number(r.price_value) : null,
-    expiresAt: r.expires_at || null, status: r.status,
+    expiresAt: r.expires_at || null, status: r.status, featuredUntil: r.featured_until || null,
     ownerName: direct ? (c.owner_name || "") : "", ownerPhone: direct ? (c.owner_phone || "") : ""
   };
 };
@@ -51,7 +55,23 @@ async function loadFromSupabase() {
     contactRows = b.data || [];
   }
   const contacts = new Map(contactRows.map(c => [c.listing_id, c]));
-  return rows.map(r => rowToListing(r, contacts.get(r.id)));
+  // BnB: occupied periods from now on (for "Occupied until" and the calendar).
+  const bnbIds = rows.filter(r => r.deal === "bnb").map(r => r.id);
+  const blocks = new Map();
+  if (bnbIds.length) {
+    const bl = await sb.from("bnb_blocks").select("listing_id,starts_at,ends_at").in("listing_id", bnbIds).gt("ends_at", new Date().toISOString()).order("starts_at");
+    (bl.data || []).forEach(b => { if (!blocks.has(b.listing_id)) blocks.set(b.listing_id, []); blocks.get(b.listing_id).push(b); });
+  }
+  // Approved reviews: average stars and count per listing.
+  const ratings = new Map();
+  if (rows.length) {
+    const rv = await sb.from("reviews").select("listing_id,rating").eq("status", "approved").in("listing_id", rows.map(r => r.id));
+    (rv.data || []).forEach(x => { const o = ratings.get(x.listing_id) || { sum: 0, n: 0 }; o.sum += x.rating; o.n++; ratings.set(x.listing_id, o); });
+  }
+  return rows.map(r => {
+    const g = ratings.get(r.id);
+    return Object.assign(rowToListing(r, contacts.get(r.id)), { blocks: blocks.get(r.id) || [], rating: g ? { avg: g.sum / g.n, n: g.n } : null });
+  });
 }
 async function reloadListings() {
   listings = await loadListings(true);
@@ -85,9 +105,10 @@ function updateFab() {
     // Admin: show how many things are waiting (listings to review + new enquiries).
     Promise.all([
       sb.from("listings").select("id", { count: "exact", head: true }).eq("status", "pending"),
-      sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new")
-    ]).then(([a, e]) => {
-      const n = (a.count || 0) + (e.count || 0);
+      sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new"),
+      sb.from("reviews").select("id", { count: "exact", head: true }).eq("status", "pending")
+    ]).then(([a, e, rv]) => {
+      const n = (a.count || 0) + (e.count || 0) + ((rv && rv.count) || 0);
       if (seq !== fabSeq || pickMode) return; // a newer update is on its way
       b.querySelectorAll(".fab-count").forEach(x => x.remove());
       if (n) { const d = el("span", "fab-count", String(n)); d.setAttribute("aria-label", t("{n} waiting", { n })); b.append(d); }
@@ -197,8 +218,11 @@ function viewHome() {
   if (isAdmin) {
     const b = btnEl(t("Review listings"), "btn", () => viewAdmin("pending"));
     const e = btnEl(t("Enquiries"), "btn", () => viewEnquiries("new"));
+    const rv = btnEl(t("Reviews"), "btn", () => viewReviews("pending"));
     const d = btnEl(t("Dashboard"), "btn", () => viewDashboard(30));
-    body.append(b, e, d);
+    body.append(b, e, rv, d);
+    sb.from("reviews").select("id", { count: "exact", head: true }).eq("status", "pending")
+      .then(({ count }) => { if (count) rv.textContent = t("Reviews ({n} to check)", { n: count }); });
     sb.from("listings").select("id", { count: "exact", head: true }).eq("status", "pending")
       .then(({ count }) => { if (count) b.textContent = t("Review listings ({n} waiting)", { n: count }); });
     sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new")
@@ -698,6 +722,11 @@ async function viewMine() {
   ]);
   if (error) { say(msg, "err", t("Could not load your listings.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
   const stats = new Map(((statsRes && statsRes.data) || []).map(s => [s.public_id, s]));
+  const reviewsBy = new Map();
+  if (data.length) {
+    const rv = await sb.from("reviews").select("listing_id,owner_reply").eq("status", "approved").in("listing_id", data.map(r => r.id));
+    (rv.data || []).forEach(x => { const o = reviewsBy.get(x.listing_id) || { n: 0, open: 0 }; o.n++; if (!x.owner_reply) o.open++; reviewsBy.set(x.listing_id, o); });
+  }
   msg.textContent = data.length ? "" : t("You have not posted anything yet.");
   if (!data.length) body.append(btnEl(t("Post your first property"), "btn wa", startPost));
   data.forEach(r => {
@@ -720,6 +749,8 @@ async function viewMine() {
       sl.append(icon("eye"), document.createTextNode(t("{v} views · {c} contact taps · {s} shares", { v: s.views, c: s.contacts, s: s.shares })));
       card.append(sl);
     }
+    const featured = isFeatured({ featuredUntil: r.featured_until });
+    if (featured && r.status === "active" && !expired) card.append(el("p", "msg ok", "★ " + t("Featured until {date}: shown first and highlighted on the map.", { date: dateFmt(r.featured_until) })));
     const life = lifeText(r);
     const urgent = r.status === "active" && r.expires_at && new Date(r.expires_at) - Date.now() <= 3 * DAY;
     if (life) card.append(el("p", urgent ? "note" : "msg soft", life));
@@ -735,6 +766,14 @@ async function viewMine() {
     if (r.status === "active" && !expired) acts.append(btnEl(t("View on map"), "btn small", () => { closePanel(); focusListing(r.public_id); }));
     if (r.status === "active" || r.status === "pending") acts.append(closeButton(r, viewMine));
     if (r.status === "closed") acts.append(reopenButton(r, viewMine));
+    if (r.deal === "bnb" && r.status !== "closed") acts.append(availabilityButton(r, viewMine));
+    const rvc = reviewsBy.get(r.id);
+    if (rvc) acts.append(btnEl(rvc.open ? t("Reviews ({n}) · {k} to answer", { n: rvc.n, k: rvc.open }) : t("Reviews ({n})", { n: rvc.n }), "btn small", () => viewOwnerReviews(r)));
+    if (r.status === "active" && !expired && !featured) {
+      const fb = waButton(CONFIG.featuredPrice ? t("Get featured ({price})", { price: CONFIG.featuredPrice }) : t("Get featured"), CONFIG.whatsappNumber,
+        () => "Hi " + CONFIG.appName + ", I'd like to feature my listing " + r.public_id + " (" + r.title + ", " + r.area + "). " + (CONFIG.featuredPrice ? "Price: " + CONFIG.featuredPrice + "." : "Please tell me the price."));
+      fb.classList.add("small", "feat"); fb.classList.remove("wa"); acts.append(fb);
+    }
     let armed = false;
     const del = btnEl(t("Delete"), "btn small danger", async () => {
       if (!armed) { armed = true; del.textContent = t("Tap again to delete"); return; }
@@ -748,6 +787,37 @@ async function viewMine() {
     card.append(acts); body.append(card);
   });
   body.append(btnEl(t("Back"), "btn quiet", viewHome));
+}
+
+/* Owner: answer published reviews of one listing. */
+async function viewOwnerReviews(r) {
+  const body = openPanel(t("Reviews") + " · " + (r.public_id || ""));
+  body.append(el("p", "msg soft", t("Thank people and answer any concern. Your reply shows under the review for everyone.")));
+  const msg0 = el("p", "msg soft", t("Loading..."));
+  body.append(msg0);
+  const { data, error } = await sb.from("reviews").select("id,rating,comment,name,reply,owner_reply,created_at").eq("status", "approved").eq("listing_id", r.id).order("created_at", { ascending: false });
+  if (error) { say(msg0, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewMine)); return; }
+  msg0.remove();
+  const direct = isDirect(r);
+  data.forEach(rv => {
+    const card = el("div", "item");
+    card.append(reviewItem(Object.assign({}, rv, { owner_reply: null })));
+    const ta = inp("textarea", { maxLength: 400, value: rv.owner_reply || "", placeholder: t("e.g. Thank you! Glad you liked the place.") });
+    const m = el("p", "msg"); m.setAttribute("role", "alert");
+    const save = btnEl(rv.owner_reply ? t("Update reply") : t("Post reply"), "btn small wa", async () => {
+      const v = ta.value.trim();
+      if (!direct && findContacts(v).length) { say(m, "err", t("Please don't put phone numbers, emails or links in your reply.")); return; }
+      save.disabled = true;
+      const res = await sb.from("reviews").update({ owner_reply: v || null }).eq("id", rv.id);
+      save.disabled = false;
+      if (res.error) { say(m, "err", /phone numbers/i.test(res.error.message || "") ? t("Please don't put phone numbers, emails or links in your reply.") : t("Could not save. Try again.")); return; }
+      say(m, "ok", v ? t("Reply posted.") : t("Reply removed."));
+      save.textContent = v ? t("Update reply") : t("Post reply");
+    });
+    card.append(fieldOf(t("Your reply"), ta), m, save);
+    body.append(card);
+  });
+  body.append(btnEl(t("Back"), "btn quiet", viewMine));
 }
 
 /* ---- visitors: site visits and alerts (saved for the admin; visitors can't read them back) ---- */
@@ -800,6 +870,148 @@ function viewBookVisit(l) {
   });
   body.append(el("span", "field-label", t("Day")), days, el("span", "field-label", t("Time")), slots, who.row, msg, go);
 }
+/* ---- Reviews (visitors write; admins approve before they show) ---- */
+function reviewItem(rv) {
+  const d = el("div", "review");
+  const top = el("div", "review-top");
+  top.append(el("span", "avatar small", (rv.name || "?").trim().charAt(0).toUpperCase()));
+  const who = el("div"); who.append(el("strong", "", rv.name), el("span", "review-date", dateFmt(rv.created_at, { month: "short", year: "numeric" })));
+  top.append(who, el("span", "stars", starsText(rv.rating)));
+  d.append(top);
+  if (rv.comment) d.append(el("p", "", rv.comment));
+  if (rv.owner_reply) { const rp = el("p", "review-reply owner"); rp.append(el("b", "", t("Reply from the owner") + ": "), document.createTextNode(rv.owner_reply)); d.append(rp); }
+  if (rv.reply) { const rp = el("p", "review-reply"); rp.append(el("b", "", t("Reply from {app}", { app: CONFIG.appName }) + ": "), document.createTextNode(rv.reply)); d.append(rp); }
+  return d;
+}
+function reviewsSection(l) {
+  const sec = el("section", "reviews"); sec.id = "reviewsSec";
+  const h = el("div", "row spread");
+  h.append(el("h3", "", t("Reviews")));
+  const rc = ratingChip(l, true); if (rc) h.append(rc);
+  sec.append(h);
+  const list = el("div", "stack");
+  sec.append(list);
+  if (ratingOf(l)) {
+    list.append(el("p", "msg soft", t("Loading...")));
+    const q = cols => sb.from("reviews").select(cols).eq("status", "approved").eq("listing_id", l.uid).order("created_at", { ascending: false }).limit(20);
+    q("id,rating,comment,name,reply,owner_reply,created_at").then(r => r.error ? q("id,rating,comment,name,reply,created_at") : r)
+      .then(({ data }) => {
+        list.textContent = "";
+        (data || []).slice(0, 3).forEach(rv => list.append(reviewItem(rv)));
+        if ((data || []).length > 3) list.append(btnEl(t("See all {n} reviews", { n: data.length }), "btn quiet", () => {
+          const body = openPanel(t("Reviews") + " · " + shownText(l, l.title));
+          data.forEach(rv => body.append(reviewItem(rv)));
+        }));
+      });
+  } else list.append(el("p", "msg soft", t("No reviews yet. Be the first to review.")));
+  const wr = btnEl(t("Write a review"), "btn", () => viewWriteReview(l));
+  sec.append(wr);
+  return sec;
+}
+function viewWriteReview(l) {
+  const body = openPanel(t("Write a review"));
+  body.append(el("p", "msg soft", shownText(l, l.title) + " · " + shownText(l, l.area) + " · " + l.id));
+  let stars = 0;
+  const picker = el("div", "star-pick"); picker.setAttribute("role", "radiogroup"); picker.setAttribute("aria-label", t("Your rating"));
+  const labels = [t("Poor"), t("Fair"), t("Good"), t("Very good"), t("Excellent")];
+  const lab = el("span", "msg soft", t("Tap the stars to rate."));
+  for (let i = 1; i <= 5; i++) {
+    const b = btnEl("★", "star", () => { stars = i; picker.querySelectorAll(".star").forEach((x, k) => { x.classList.toggle("on", k < i); x.setAttribute("aria-checked", String(k + 1 === i)); }); lab.textContent = labels[i - 1]; });
+    b.setAttribute("role", "radio"); b.setAttribute("aria-label", t("{n} stars", { n: i })); b.setAttribute("aria-checked", "false");
+    picker.append(b);
+  }
+  const comment = inp("textarea", { maxLength: 600, placeholder: t("What was good? What could be better?") });
+  const who = contactFields();
+  const msg = el("p", "msg"); msg.setAttribute("role", "alert");
+  const go = btnEl(t("Submit review"), "btn wa", async () => {
+    if (!stars) { say(msg, "err", t("Choose a star rating.")); return; }
+    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
+    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    if (findContacts(comment.value).length) { say(msg, "err", t("Please don't put phone numbers, emails or links in the review.")); return; }
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    const res = await sb.from("reviews").insert({ listing_id: l.uid, rating: stars, comment: comment.value.trim() || null, name: who.name.value.trim(), phone: who.phone.value.trim() });
+    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please try again.")); return; }
+    store.set("me", { name: who.name.value.trim(), phone: who.phone.value.trim() });
+    body.textContent = "";
+    body.append(el("p", "msg ok", t("Thank you! Your review will appear after {app} checks it.", { app: CONFIG.appName })), btnEl(t("Done"), "btn", closePanel));
+  });
+  body.append(picker, lab, fieldOf(t("Your review (optional)"), comment), who.row, el("p", "msg soft", t("Your phone number is not shown. We use it only to check that reviews are genuine.")), msg, go);
+}
+
+/* ---- BnB: booking request (visitor) and availability (owner / admin) ---- */
+function viewBookStay(l, st) {
+  const body = openPanel(t("Request to book"));
+  const nights = Math.round((atHour(st.to, 12) - atHour(st.from, 12)) / DAY);
+  const card = el("div", "item");
+  card.append(el("h3", "", shownText(l, l.title)), el("p", "", shownText(l, l.area) + " · " + l.id));
+  const dl = (a, b) => { const r = el("div", "row spread"); r.append(el("span", "", a), el("strong", "", b)); return r; };
+  card.append(dl(t("Check-in"), atHour(st.from, CHECKIN_HOUR).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })));
+  card.append(dl(t("Check-out"), atHour(st.to, CHECKOUT_HOUR).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })));
+  card.append(dl(t("Guests"), String(st.guests)));
+  if (l.priceValue) card.append(dl(inr(l.priceValue) + " × " + (nights === 1 ? t("1 night") : t("{n} nights", { n: nights })), inr(l.priceValue * nights)));
+  body.append(card, el("p", "msg soft", t("No payment now. {app} checks with the host and confirms on WhatsApp.", { app: CONFIG.appName })));
+  const who = contactFields();
+  const msg = el("p", "msg"); msg.setAttribute("role", "alert");
+  const go = btnEl(t("Send booking request"), "btn wa", async () => {
+    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
+    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    const res = await saveRequest({ kind: "booking", listing_id: l.id, stay_from: st.from, stay_to: st.to, guests: st.guests,
+      name: who.name.value.trim(), phone: who.phone.value.trim(),
+      message: "BnB booking: " + l.title + ", " + l.area + ", " + st.from + " to " + st.to + " (" + nights + " nights), " + st.guests + " guests" + (l.priceValue ? ", total " + inr(l.priceValue * nights) : "") });
+    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    body.textContent = "";
+    body.append(el("p", "msg ok", t("Booking request sent. We will confirm on WhatsApp soon.")));
+    body.append(waButton(t("WhatsApp us"), CONFIG.whatsappNumber, () => "Hi " + CONFIG.appName + ", I just requested " + l.id + " from " + st.from + " to " + st.to + " for " + st.guests + " guests."), btnEl(t("Done"), "btn", closePanel));
+  });
+  body.append(who.row, msg, go);
+}
+function availabilityButton(r, back) {
+  const b = btnEl("", "btn small", () => viewAvailability(r, back));
+  b.append(icon("calendar"), document.createTextNode(t("Availability")));
+  return b;
+}
+async function viewAvailability(r, back) {
+  const body = openPanel(t("Availability · {id}", { id: r.public_id || "" }));
+  body.append(el("p", "msg soft", t("Mark the dates your stay is occupied. Guests then see \"Occupied until...\" and cannot request those nights. Check-in is from 2 PM and check-out by 11 AM.")));
+  const list = el("div", "stack");
+  const msg = el("p", "msg soft", t("Loading..."));
+  body.append(msg, list);
+  const { data, error } = await sb.from("bnb_blocks").select("id,starts_at,ends_at").eq("listing_id", r.id).gt("ends_at", new Date().toISOString()).order("starts_at");
+  if (error) { say(msg, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", back)); return; }
+  msg.textContent = data.length ? t("Occupied:") : t("No occupied dates. The stay shows as available.");
+  data.forEach(bk => {
+    const row = el("div", "item row spread");
+    row.append(el("span", "", fmtDateTime(bk.starts_at) + " → " + fmtDateTime(bk.ends_at)));
+    const del = btnEl(t("Free these dates"), "btn small danger", async () => {
+      del.disabled = true;
+      const res = await sb.from("bnb_blocks").delete().eq("id", bk.id);
+      if (res.error) { del.disabled = false; toast(t("Could not update. Try again.")); return; }
+      reloadListings(); viewAvailability(r, back);
+    });
+    row.append(del); list.append(row);
+  });
+  // Add an occupied period: from now (or a date) until check-out time.
+  const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+  const fromD = inp("input", { type: "date", value: todayStr(), min: todayStr() });
+  const fromT = inp("input", { type: "time", value: now.toISOString().slice(11, 16) });
+  const toD = inp("input", { type: "date", value: addDays(todayStr(), 1), min: todayStr() });
+  const toT = inp("input", { type: "time", value: "11:00" });
+  const r1 = el("div", "two"); r1.append(fieldOf(t("Occupied from (date)"), fromD), fieldOf(t("Time"), fromT));
+  const r2 = el("div", "two"); r2.append(fieldOf(t("Until (date)"), toD), fieldOf(t("Time"), toT));
+  const amsg = el("p", "msg"); amsg.setAttribute("role", "alert");
+  const add = btnEl(t("Mark as occupied"), "btn wa", async () => {
+    const s = new Date(fromD.value + "T" + (fromT.value || "14:00")), e = new Date(toD.value + "T" + (toT.value || "11:00"));
+    if (!(e > s)) { say(amsg, "err", t("The end must be after the start.")); return; }
+    add.disabled = true;
+    const res = await sb.from("bnb_blocks").insert({ listing_id: r.id, starts_at: s.toISOString(), ends_at: e.toISOString() });
+    if (res.error) { add.disabled = false; say(amsg, "err", t("Could not save. Run the latest supabase/schema.sql first.")); return; }
+    toast(t("Saved. Guests now see it as occupied until {when}.", { when: fmtDateTime(e) }));
+    reloadListings(); viewAvailability(r, back);
+  });
+  body.append(el("span", "field-label", t("Add occupied dates")), r1, r2, amsg, add, btnEl(t("Back"), "btn quiet", back));
+}
+
 function viewAlert() {
   if (!sb) { toast(t("Alerts need the online database.")); return; }
   const body = openPanel(t("Alert me"));
@@ -824,17 +1036,45 @@ function viewAlert() {
   const r2 = el("div", "two"); r2.append(fieldOf(t("Budget up to (₹)"), budget), bhkField);
   fillDeals();
   const who = contactFields();
+  // Phone notifications (needs the installed app on iPhone).
+  let pushBox = null, pushRow = null;
+  if (typeof pushSupported === "function" && pushSupported() && chatReady()) {
+    pushBox = inp("input", { type: "checkbox", checked: Notification.permission !== "denied" });
+    pushRow = el("label", "check");
+    pushRow.append(pushBox, document.createTextNode(" " + t("Also send a notification to this phone")));
+  } else if (typeof isIOS === "function" && isIOS() && !isStandalone()) {
+    pushRow = el("p", "msg soft", t("On iPhone, install the app first to get notifications."));
+  }
   const msg = el("p", "msg"); msg.setAttribute("role", "alert");
   const go = btnEl(t("Save my alert"), "btn wa", async () => {
-    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
-    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    const push = !!(pushBox && pushBox.checked);
+    const hasName = !!who.name.value.trim(), ph = digits(who.phone.value);
+    const wa = hasName && ph.length >= 10;
+    if (!push || hasName || ph.length) {
+      if (!hasName) { say(msg, "err", push ? t("Enter your name and phone, or leave both empty to get only phone notifications.") : t("Enter your name.")); return; }
+      if (ph.length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    }
     const criteria = { category: cat.value, deal: deal.value || null, area: area.value.trim() || null, max_price: num(budget.value), bhk: cat.value === "house" && bhk.value ? Number(bhk.value) : null };
     const summary = [criteria.bhk ? criteria.bhk + "+ BHK" : "", CATS[cat.value].one.toLowerCase(), criteria.deal ? DEALS[criteria.deal].label.toLowerCase() : "", criteria.area ? "in " + criteria.area : "", criteria.max_price ? "up to " + inr(criteria.max_price) : ""].filter(Boolean).join(" ");
     go.disabled = true; say(msg, "soft", t("Sending..."));
-    const res = await saveRequest({ kind: "alert", criteria, name: who.name.value.trim(), phone: who.phone.value.trim(), message: "Alert: " + summary });
-    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    let pushed = false, pushErr = "";
+    if (push) {
+      try { await pushSubscribe(criteria); pushed = true; }
+      catch (e) { pushErr = e && e.denied ? t("Notifications are blocked for this site. Allow them in your phone's settings for this app.") : t("Could not turn on notifications on this phone."); }
+      if (!pushed && !wa) { go.disabled = false; say(msg, "err", pushErr); return; }
+    }
+    if (wa) {
+      const res = await saveRequest({ kind: "alert", criteria, name: who.name.value.trim(), phone: who.phone.value.trim(), message: "Alert: " + summary });
+      if (res.error && !pushed) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    }
     body.textContent = "";
-    body.append(el("p", "msg ok", t("Saved. We will WhatsApp you when a matching property comes up.")), btnEl(t("Done"), "btn", closePanel));
+    body.append(el("p", "msg ok", pushed && wa ? t("Saved. We will WhatsApp you, and this phone gets a notification, when a matching property comes up.")
+      : pushed ? t("Saved. This phone gets a notification when a matching property comes up.")
+      : t("Saved. We will WhatsApp you when a matching property comes up.")));
+    if (pushErr) body.append(el("p", "note", pushErr));
+    body.append(btnEl(t("Done"), "btn", closePanel));
   });
-  body.append(r1, fieldOf(t("Area"), area), r2, who.row, msg, go);
+  body.append(r1, fieldOf(t("Area"), area), r2, who.row);
+  if (pushRow) body.append(pushRow);
+  body.append(msg, go);
 }

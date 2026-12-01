@@ -10,6 +10,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#0c3b41">
 <meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="format-detection" content="telephone=no">
 <meta name="apple-mobile-web-app-title" content="Lands n Lords">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="description" content="Verified houses for rent, sale and lease, BnB stays and plots on a satellite map. Contact owners directly or through Lands n Lords.">
@@ -608,6 +610,99 @@ button.brand { border: 0; background: none; padding: 0; margin: 0; color: inheri
 .lcard-text .lcard-area + .lcard-area { font-size: 12.5px; }
 @media (max-width: 420px) { .lang-opt { font-size: 15px; padding: 12px 4px; } }
 
+/* ---------- BnB availability (Airbnb-style) ---------- */
+.badge.free { background: #d8f1e2; color: #0f5c31; }
+.badge.busy { background: #fdeccd; color: #6b4700; }
+.pin.busy { filter: saturate(.35) brightness(1.05); opacity: .75; }
+.stay-box { display: flex; flex-direction: column; gap: 10px; }
+.stay-status { margin: 0; font: 600 15px/1.3 var(--font-display); display: flex; align-items: center; gap: 8px; }
+.stay-status::before { content: ""; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.stay-status.free::before { background: #16a34a; } .stay-status.busy::before { background: #e8a317; }
+.cal { border: 1px solid var(--line); border-radius: 14px; padding: 10px; background: #fff; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.cal-head strong { font: 600 15px/1.2 var(--font-display); text-transform: capitalize; }
+.cal-nav { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: #fff; font-size: 20px; line-height: 1; display: grid; place-items: center; padding: 0; }
+.cal-nav:disabled { opacity: .3; cursor: default; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px 0; }
+.cal-dow { text-align: center; font-size: 11.5px; color: var(--ink-soft); padding: 4px 0; font-weight: 600; }
+.cal-day { height: 40px; border: 0; background: none; border-radius: 999px; font-size: 14px; font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; padding: 0; }
+.cal-day:hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.cal-day.past { color: #b8c4c4; cursor: default; }
+.cal-day.busy { color: #a3b0b0; text-decoration: line-through; }
+.cal-day.inrange { background: #e8eff0; border-radius: 0; }
+.cal-day.sel { background: var(--harbour); color: #fff; font-weight: 700; text-decoration: none; }
+.cal-foot { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; font-size: 12.5px; color: var(--ink-soft); }
+.cal-key.busy-key { text-decoration: line-through; }
+.cal-foot .linkish { background: none; color: var(--harbour); text-decoration: underline; font-weight: 600; font-size: 13px; padding: 4px 0; }
+.stay-guests { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 600; }
+.stay-guests input { width: 84px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font: inherit; font-size: 16px; text-align: center; }
+.stay-sum { display: flex; flex-direction: column; gap: 2px; font-size: 14px; background: #f1f6f6; border-radius: 12px; padding: 10px 12px; }
+.stay-sum strong { font-size: 15px; }
+.row.spread { justify-content: space-between; }
+.item.row { flex-direction: row; align-items: center; }
+
+/* ---------- Reviews ---------- */
+.rating { display: inline-flex; align-items: baseline; gap: 2px; font-size: 13px; color: var(--ink-soft); white-space: nowrap; }
+.rating b { color: var(--ink); font-weight: 700; }
+.rating-link { border: 0; background: none; padding: 2px 0 0; text-align: left; }
+.reviews { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 14px; }
+.reviews h3 { margin: 0; font: 600 17px/1.3 var(--font-display); }
+.review { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+.review p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.review-top { display: flex; align-items: center; gap: 10px; }
+.review-top > div { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.review-top strong { font-size: 14px; }
+.review-date { font-size: 12px; color: var(--ink-soft); }
+.avatar.small { width: 34px; height: 34px; font-size: 14px; }
+.stars { color: #e8a317; letter-spacing: 1px; font-size: 14px; white-space: nowrap; }
+.review-reply { background: #f1f6f6; border-radius: 10px; padding: 8px 10px; font-size: 13.5px !important; }
+.star-pick { display: flex; gap: 6px; }
+.star { width: 48px; height: 48px; border: 0; border-radius: 12px; background: #fff; box-shadow: inset 0 0 0 1px var(--line); font-size: 28px; line-height: 1; color: #d0d8d8; padding: 0; }
+.star.on { color: #e8a317; }
+.lcard-price .rating { margin-left: 6px; font-weight: 400; }
+
+/* ---------- Install (Android / iPhone) ---------- */
+/* Featured listings */
+.badge.feat { background: linear-gradient(135deg, #f7d774, #e9a91c); color: #4a3200; }
+.pin.feat { box-shadow: 0 0 0 3px #f2b705, 0 3px 8px rgba(0,0,0,.45); }
+.lcard.feat { box-shadow: inset 3px 0 0 #e9a91c; }
+.btn.feat { background: #fff6dc; color: #6b4700; border-color: #f0cf7a; }
+.review-reply.owner { background: #f6f2e8; }
+/* EMI calculator and nearby places */
+.emi, .nearby { border: 1px solid var(--line); border-radius: 14px; padding: 0 14px; }
+.emi summary, .nearby summary { cursor: pointer; padding: 13px 0; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; justify-content: space-between; font-weight: 600; list-style: none; }
+.emi summary::-webkit-details-marker, .nearby summary::-webkit-details-marker { display: none; }
+.emi summary::after, .nearby summary::after { content: "▾"; color: var(--ink-soft); margin-left: auto; }
+.emi[open] summary::after, .nearby[open] summary::after { content: "▴"; }
+.emi summary strong { color: var(--harbour-deep); }
+.nearby summary .msg { font-weight: 400; font-size: 12.5px; }
+.emi[open], .nearby[open] { padding-bottom: 12px; }
+.emi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.emi-grid input { width: 100%; }
+.emi-out { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 6px; font-size: 14.5px; }
+.near-row { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.near-row:last-of-type { border-bottom: 0; }
+.near-row > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
+.near-row strong { font-size: 14px; }
+.near-ico { font-size: 20px; line-height: 1.2; }
+.near-n { font-size: 12px; color: var(--ink-soft); white-space: nowrap; }
+/* Compare */
+.tool.cmp { position: relative; }
+.tool-count { position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: var(--marigold); color: var(--marigold-ink); font: 700 11px/18px var(--font-body); }
+.compare-wrap { overflow-x: auto; margin: 0 -4px; -webkit-overflow-scrolling: touch; }
+table.compare { border-collapse: collapse; width: 100%; min-width: 420px; font-size: 13.5px; }
+table.compare th, table.compare td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+table.compare tr > th:first-child { color: var(--ink-soft); font-weight: 500; width: 92px; position: sticky; left: 0; background: var(--sheet); }
+table.compare tr:first-child th { vertical-align: bottom; }
+table.compare tr:first-child th strong { display: block; font-size: 13.5px; line-height: 1.3; margin-top: 6px; }
+.cmp-cover { width: 100%; max-width: 140px; height: 70px; }
+.cmp-id { font-size: 11.5px; color: var(--ink-soft); }
+table.compare td.best { color: #0f5c31; font-weight: 700; }
+table.compare td .btn { margin: 0 4px 4px 0; }
+.install-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; font-size: 14.5px; }
+.install-steps b { font-weight: 700; }
+.offline { position: absolute; z-index: 1150; left: 50%; transform: translateX(-50%); top: 70px; background: #5c3d00; color: #fff; font-size: 13px; padding: 7px 14px; border-radius: 999px; box-shadow: var(--shadow-1); }
+
 /* ---------- Account panel extras ---------- */
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .field-label { font-size: 13px; color: var(--ink-soft); margin-bottom: -6px; }
@@ -705,6 +800,9 @@ button.brand { border: 0; background: none; padding: 0; margin: 0; color: inheri
     <button class="tool" id="listBtn" type="button" aria-label="Show listings as a list" title="List">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/></svg>
     </button>
+    <button class="tool cmp" id="compareBtn" type="button" hidden aria-label="Compare listings" title="Compare">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4 3 8l4 4M3 8h13M17 12l4 4-4 4M21 16H8"/></svg><span class="tool-count" id="compareCount">0</span>
+    </button>
     <button class="tool text" id="layerBtn" type="button" aria-label="Switch between satellite and street map">Map</button>
     <button class="tool" id="zoomIn" type="button" aria-label="Zoom in">+</button>
     <button class="tool" id="zoomOut" type="button" aria-label="Zoom out">&minus;</button>
@@ -718,6 +816,7 @@ button.brand { border: 0; background: none; padding: 0; margin: 0; color: inheri
   </button>
   <section class="sheet" id="sheet" hidden aria-live="polite"></section>
   <div class="toast" id="toast" hidden role="status"></div>
+  <div class="offline" id="offline" hidden role="status"></div>
 </main>
 
 <div class="panel" id="panel" hidden role="dialog" aria-modal="true" aria-labelledby="panelTitle">
@@ -788,6 +887,9 @@ const CONFIG = {
   // Your AP RERA agent registration number, once you have it, e.g. "A/VSP/2026/000123".
   // It is shown on sale and BnB listings and on the About page. Leave "" until then.
   reraNumber: "",
+  // Price you charge owners to feature a listing for 30 days, e.g. "₹499". Shown on the owner's
+  // "Get featured" button; leave "" to have owners ask you on WhatsApp.
+  featuredPrice: "",
 
   // Video tours. You post owners' videos as reels on your own Instagram account and paste
   // the reel link in Review listings. Your Instagram profile link is shown on the About page.

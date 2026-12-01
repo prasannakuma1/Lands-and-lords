@@ -124,6 +124,32 @@ If anything fails, take a screenshot and share it.
    Tap **Mark handled** when finished.
 3. **Review listings → Expiring**: listings that leave the map within 3 days. Tap **Ask owner** to WhatsApp the owner, then **Still available** (keeps it live) or **Mark as rented/sold**.
 
+**BnB stays (works like Airbnb)**
+- Guests see **Available now** or **Occupied until (date, time)**, pick dates on a calendar (booked nights are crossed out) and tap **Request to book**. Check-in is from 2 PM, check-out by 11 AM.
+- Requests appear in **Enquiries → BnB bookings**. Check with the host, then tap **Confirm & block dates**: those nights show as occupied straight away.
+- Owners (and you) can also mark occupied dates themselves: **My listings → Availability** (or **Review listings → Live → Availability**).
+- Free stays are shown first; occupied ones look faded on the map.
+
+**Reviews** (the red number includes reviews waiting for you)
+- Visitors give 1–5 stars and a comment from any listing. Nothing appears until you check it.
+- **My account → Reviews → Waiting**: tap **Publish** or **Reject**. You can type a reply first (for example, "Sorry, the AC is now repaired"); it shows under the review as "Reply from Lands n Lords".
+- Reject fake reviews, abuse and anything that shows a phone number or exact address. Tap **Call** to check a review with the person who wrote it (their number is visible only to you).
+- Listings with good reviews show ★ on the map list and can be sorted by **Top rated**.
+
+**Featured listings (extra income)**
+- Owners tap **Get featured** in My listings; it opens a WhatsApp chat with you.
+- After they pay, open **Review listings → Live** and tap **Feature for 30 days** on that listing. It shows first in lists, with a gold **★ Featured** badge and a gold ring on the map. It stops by itself after 30 days (or tap **Stop featuring**).
+- To show your price on the owner's button, set `featuredPrice: "₹499"` in `index.html` (see "How to change a setting").
+
+**Phone notifications**
+- Visitors tap **Alert me** (bottom of the list) and keep **"Also send a notification to this phone"** ticked. On iPhone this works only after they install the app.
+- When you **Approve** a listing, every phone with a matching alert gets a notification straight away. Nothing to set up: it uses the assistant function.
+- People who also leave a name and number still appear in **Enquiries → Alerts** for a WhatsApp follow-up.
+
+**Owners answer reviews**: owners see **Reviews (n)** in My listings and can post a reply under each published review. For sale and BnB listings the app refuses replies containing phone numbers, emails or links, so owners stay private.
+
+**For visitors** (nothing for you to do): sale listings have an **EMI calculator**, every listing has **What's nearby** (schools, hospitals, bus stops, railway stations, beaches, from OpenStreetMap), and **Compare** puts up to 3 properties side by side.
+
 **Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.
 
 **How long listings stay live** (then the owner must tap "Still available"):
@@ -185,9 +211,31 @@ A name like **landsnlords.in** looks more trustworthy than github.io.
    - One **CNAME** record for `www` pointing to `prasannakuma1.github.io`.
 3. GitHub → repository → **Settings → Pages → Custom domain**: type `landsnlords.in` → **Save**. After a few minutes tick **Enforce HTTPS**.
 4. Supabase → **Authentication → URL Configuration**: change the Site URL and add a Redirect URL with the new address. Update the `APP_URL` secret.
-5. Ask Claude to update the share-preview address (`og:image`, `og:url`) in `index.html`.
+5. Ask Claude to update the share-preview address (`og:image`, `og:url`) in `index.html`. Everything else (links, sharing, install, notifications) already works on any address.
+
+> Before you buy, search the name on the registrar's site to check it is free. Short `.in` or `.com` names are best; avoid hyphens.
 
 DNS changes can take up to a day to work everywhere.
+
+## Phone app (iPhone and Android)
+
+**Today, with no app store:** the app installs straight from the website.
+- **Android (Chrome):** open the app → ⚙ → **Install app on this phone** → **Install**. Chrome also offers it automatically after a couple of visits.
+- **iPhone (Safari):** open the app → Share button → **Add to Home Screen** → **Add**. (⚙ → Install app shows these steps.)
+It then opens full screen with its own icon, loads fast and still opens without internet (live listings need internet).
+
+**Later, in the Play Store (about ₹2,100 once):**
+1. Buy your own web address first (section above); the Play Store link needs it.
+2. Create a Google Play developer account (play.google.com/console, US$25 once).
+3. Go to **pwabuilder.com**, type your web address, click **Package for stores → Android**. It makes the app file and a small `assetlinks.json` file.
+4. Ask Claude to add `assetlinks.json` to the repository, then upload the app file in Play Console. Google reviews it in a few days.
+
+**Later, in the Apple App Store (about ₹8,300 per year):**
+1. Join the Apple Developer Program (developer.apple.com, US$99 a year).
+2. On **pwabuilder.com** choose **iOS**; building needs a Mac with Xcode (or a paid cloud build service).
+3. Apple is stricter: the app must feel like an app, not just a website. Reviews, BnB booking, alerts and offline support help.
+
+Do the Play Store first: most of your users in Visakhapatnam will be on Android.
 
 ## Languages
 

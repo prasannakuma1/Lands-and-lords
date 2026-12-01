@@ -132,6 +132,7 @@ async function viewAdmin(tab) {
       if (v && !instaEmbed(v)) { approve.disabled = false; toast(t("The reel link should be an Instagram reel or post link.")); return; }
       const res = await setListingStatus(r.id, "active", null, Object.assign({ verified: ver.checked }, v !== (r.reel || "") ? { reel: v || null } : {}));
       if (res.error) { approve.disabled = false; toast(t("Could not update. Try again.")); return; }
+      notifyLive(r.id);
       done(t("Approved. It is now on the map."));
     });
     const remind = c && c.owner_phone ? waButton(t("Ask owner"), c.owner_phone, () => "Hi " + (c.owner_name || "") + ", this is " + CONFIG.appName + ". Is your " + r.title + " in " + r.area + " (" + r.public_id + ") still available? Reply YES to keep it on the map, or tell us if it has been " + (CLOSED_TEXT[CLOSE_REASON[r.deal]] || "taken").toLowerCase() + ".") : null;
@@ -144,10 +145,19 @@ async function viewAdmin(tab) {
         if (res.error) { vt.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
         done(r.verified ? t("Verified badge removed.") : t("Marked as Verified."));
       });
+      const fu = isFeatured({ featuredUntil: r.featured_until });
+      if (fu) { top.append(featuredBadge()); card.append(el("p", "msg soft", t("Featured until {date}", { date: dateFmt(r.featured_until) }))); }
+      const ft = btnEl(fu ? t("Stop featuring") : t("Feature for 30 days"), "btn small" + (fu ? "" : " feat"), async () => {
+        ft.disabled = true;
+        const res = await sb.from("listings").update({ featured_until: fu ? null : new Date(Date.now() + 30 * DAY).toISOString() }).eq("id", r.id);
+        if (res.error) { ft.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+        done(fu ? t("No longer featured.") : t("Featured for 30 days: shown first and highlighted on the map."));
+      });
       if (tab === "expiring") {
         if (remind) acts.append(remind);
         acts.append(renewButton(r, () => viewAdmin(tab)));
-      } else acts.append(btnEl(t("View on map"), "btn small", () => { closePanel(); focusListing(r.public_id); }), vt);
+      } else acts.append(btnEl(t("View on map"), "btn small", () => { closePanel(); focusListing(r.public_id); }), vt, ft);
+      if (r.deal === "bnb") acts.append(availabilityButton(r, () => viewAdmin(tab)));
       acts.append(closeButton(r, () => viewAdmin(tab)), askReason(t("Remove from map"), "rejected", t("Removed from the map.")));
     } else acts.append(approve);
     if (tab !== "closed") card.append(reelRow);
@@ -161,7 +171,7 @@ async function viewAdmin(tab) {
 async function viewEnquiries(tab) {
   const body = openPanel(t("Enquiries"));
   const tabs = el("div", "tabs");
-  [["new", t("New")], ["visit", t("Site visits")], ["alert", t("Alerts")], ["handled", t("Handled")]].forEach(([k, label]) => {
+  [["new", t("New")], ["booking", t("BnB bookings")], ["visit", t("Site visits")], ["alert", t("Alerts")], ["handled", t("Handled")]].forEach(([k, label]) => {
     const b = btnEl(label, "tab", () => viewEnquiries(k)); b.setAttribute("aria-pressed", String(tab === k)); tabs.append(b);
   });
   body.append(tabs);
@@ -171,11 +181,12 @@ async function viewEnquiries(tab) {
   if (tab === "handled") q = q.eq("status", "handled").order("created_at", { ascending: false });
   else if (tab === "visit") q = q.eq("status", "new").eq("kind", "visit").order("visit_date", { ascending: true });
   else if (tab === "alert") q = q.eq("status", "new").eq("kind", "alert").order("created_at", { ascending: false });
+  else if (tab === "booking") q = q.eq("status", "new").eq("kind", "booking").order("stay_from", { ascending: true });
   else q = q.eq("status", "new").eq("kind", "enquiry").order("created_at", { ascending: false });
   let { data, error } = await q.limit(150);
   if (error && tab === "new") ({ data, error } = await sb.from("enquiries").select("*").eq("status", "new").order("created_at", { ascending: false }).limit(150));
   if (error) { say(msg, "err", t("Could not load enquiries. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
-  msg.textContent = data.length ? "" : ({ new: t("No new enquiries. The assistant saves them here when visitors leave their number."), visit: t("No site visits booked."), alert: t("No alerts yet. Visitors can ask to be told when something matching comes up."), handled: t("Nothing here yet.") })[tab];
+  msg.textContent = data.length ? "" : ({ new: t("No new enquiries. The assistant saves them here when visitors leave their number."), booking: t("No BnB booking requests."), visit: t("No site visits booked."), alert: t("No alerts yet. Visitors can ask to be told when something matching comes up."), handled: t("Nothing here yet.") })[tab];
   let lastDay = null;
   data.forEach(e => {
     if (tab === "visit" && e.visit_date !== lastDay) {
@@ -184,12 +195,13 @@ async function viewEnquiries(tab) {
     }
     const card = el("div", "item");
     const top = el("div", "row");
-    const kindLabel = { visit: t("Site visit"), alert: t("Alert"), enquiry: t("Chat") }[e.kind || "enquiry"];
+    const kindLabel = { visit: t("Site visit"), alert: t("Alert"), enquiry: t("Chat"), booking: t("BnB booking") }[e.kind || "enquiry"];
     top.append(el("span", "pill " + (e.kind || "enquiry"), kindLabel));
     if (e.listing_id) top.append(btnEl(e.listing_id, "pill linkish", () => { closePanel(); focusListing(e.listing_id); }));
     top.append(el("span", "when", new Date(e.created_at).toLocaleString(LOCALE, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })));
     card.append(top, el("h3", "", e.name + " · " + e.phone));
     if (e.kind === "visit") card.append(el("p", "", "📅 " + (e.visit_date ? dateFmt(e.visit_date + "T12:00:00", { weekday: "short", day: "numeric", month: "short" }) : "") + " · " + t(e.visit_slot || "")));
+    if (e.kind === "booking" && e.stay_from) card.append(el("p", "", "🛏 " + fmtDateTime(atHour(e.stay_from, CHECKIN_HOUR)) + " → " + fmtDateTime(atHour(e.stay_to, CHECKOUT_HOUR)) + " · " + t("{n} guests", { n: e.guests || 1 })));
     if (e.message) card.append(el("p", "", e.message));
     if (e.preferred_time) card.append(el("p", "msg soft", t("Best time: {time}", { time: e.preferred_time })));
     const acts = el("div", "row");
@@ -197,11 +209,66 @@ async function viewEnquiries(tab) {
     const call = callButton(t("Call"), e.phone);
     wa.classList.add("small"); call.classList.add("small");
     acts.append(wa, call);
+    if (e.kind === "booking" && e.status === "new" && e.listing_id && e.stay_from) {
+      // Confirm: block the nights on the calendar and mark the request done.
+      const cb = btnEl(t("Confirm & block dates"), "btn small wa", async () => {
+        cb.disabled = true;
+        const { data: lr } = await sb.from("listings").select("id").eq("public_id", e.listing_id).maybeSingle();
+        if (!lr) { cb.disabled = false; toast(t("This listing is not on the map yet.")); return; }
+        const res = await sb.from("bnb_blocks").insert({ listing_id: lr.id, starts_at: atHour(e.stay_from, CHECKIN_HOUR).toISOString(), ends_at: atHour(e.stay_to, CHECKOUT_HOUR).toISOString() });
+        if (res.error) { cb.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+        await sb.from("enquiries").update({ status: "handled" }).eq("id", e.id);
+        toast(t("Booked. Those nights now show as occupied.")); reloadListings(); updateFab(); viewEnquiries(tab);
+      });
+      acts.append(cb);
+    }
     acts.append(btnEl(e.status === "new" ? t("Mark handled") : t("Move to new"), "btn small", async () => {
       const res = await sb.from("enquiries").update({ status: e.status === "new" ? "handled" : "new" }).eq("id", e.id);
       if (res.error) { toast(t("Could not update. Try again.")); return; }
       updateFab(); viewEnquiries(tab);
     }));
+    card.append(acts); body.append(card);
+  });
+  body.append(btnEl(t("Back"), "btn quiet", viewHome));
+}
+
+/* ---- reviews (admin only): approve, reject, reply ---- */
+async function viewReviews(tab) {
+  const body = openPanel(t("Reviews"));
+  const tabs = el("div", "tabs");
+  [["pending", t("To check")], ["approved", t("Published")], ["rejected", t("Rejected")]].forEach(([k, label]) => {
+    const b = btnEl(label, "tab", () => viewReviews(k)); b.setAttribute("aria-pressed", String(tab === k)); tabs.append(b);
+  });
+  body.append(tabs);
+  const msg = el("p", "msg soft", t("Loading..."));
+  body.append(msg);
+  const { data, error } = await sb.from("reviews").select("id,listing_id,rating,comment,name,status,reply,created_at,listings(public_id,title,area)")
+    .eq("status", tab).order("created_at", { ascending: false }).limit(100);
+  if (error) { say(msg, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
+  const phones = new Map();
+  if (data.length) { const ph = await sb.rpc("review_phones", { ids: data.map(r => r.id) }); (ph.data || []).forEach(x => phones.set(x.id, x.phone)); }
+  msg.textContent = data.length ? (tab === "pending" ? t("Publish genuine reviews; reject fake or abusive ones. Call the number if you are unsure.") : "") : t("Nothing here yet.");
+  data.forEach(rv => {
+    const card = el("div", "item");
+    const lst = Array.isArray(rv.listings) ? rv.listings[0] : rv.listings;
+    const top = el("div", "row");
+    if (lst) top.append(btnEl(lst.public_id, "pill linkish", () => { closePanel(); focusListing(lst.public_id); }));
+    top.append(el("span", "stars", starsText(rv.rating)), el("span", "when", dateFmt(rv.created_at)));
+    card.append(top, el("h3", "", rv.name + (phones.get(rv.id) ? " · " + phones.get(rv.id) : "")));
+    if (lst) card.append(el("p", "msg soft", lst.title + ", " + lst.area));
+    if (rv.comment) card.append(el("p", "", rv.comment));
+    const reply = inp("textarea", { maxLength: 400, value: rv.reply || "", placeholder: t("Public reply (optional), e.g. Thank you for staying with us!") });
+    card.append(fieldOf(t("Reply"), reply));
+    const acts = el("div", "row");
+    const set = async (status, okText) => {
+      const res = await sb.from("reviews").update({ status, reply: reply.value.trim() || null }).eq("id", rv.id);
+      if (res.error) { toast(t("Could not update. Try again.")); return; }
+      toast(okText); reloadListings(); updateFab(); viewReviews(tab);
+    };
+    if (tab !== "approved") acts.append(btnEl(t("Publish"), "btn small wa", () => set("approved", t("Review published."))));
+    else acts.append(btnEl(t("Save reply"), "btn small", () => set("approved", t("Reply saved."))));
+    if (tab !== "rejected") acts.append(btnEl(t("Reject"), "btn small danger", () => set("rejected", t("Review rejected."))));
+    if (phones.get(rv.id)) { const c = callButton(t("Call"), phones.get(rv.id)); c.classList.add("small"); acts.append(c); }
     card.append(acts); body.append(card);
   });
   body.append(btnEl(t("Back"), "btn quiet", viewHome));
@@ -224,7 +291,7 @@ async function viewDashboard(days) {
   const fmt = n => Number(n || 0).toLocaleString(LOCALE);
   const tiles = el("div", "tiles");
   [[t("App visits"), tot.visit], [t("Listing views"), tot.view], [t("Contact taps"), tot.contact], [t("Chats"), tot.chat],
-   [t("Site visits booked"), enq.visit], [t("Alerts set"), enq.alert], [t("Chat enquiries"), enq.enquiry], [t("Shares"), tot.share]].forEach(([label, v]) => {
+   [t("Site visits booked"), enq.visit], [t("BnB booking requests"), enq.booking], [t("Alerts set"), enq.alert], [t("Chat enquiries"), enq.enquiry], [t("Shares"), tot.share]].forEach(([label, v]) => {
     const tile = el("div", "tile"); tile.append(el("span", "tile-n", fmt(v)), el("span", "tile-l", label)); tiles.append(tile);
   });
   body.append(tiles);

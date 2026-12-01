@@ -35,6 +35,12 @@
 --     lease after 60; BnB stays never expire) unless the owner taps "Still
 --     available". Owners can mark a listing sold / rented, which takes it off
 --     the map, and put it back with "Available again".
+--   * BnB availability (like Airbnb): owners and admins mark occupied periods;
+--     visitors see "Available now" / "Occupied until ..." and can request
+--     free nights. Check-in is from 2 PM, check-out by 11 AM.
+--   * Reviews: anyone can rate a listing (1-5 stars + comment); the phone
+--     number they give is never shown; reviews appear only after an admin
+--     approves them; admins can reply publicly.
 --   * Stores structured details (price as a number, BHK, size, facing...)
 --     so visitors can filter and sort.
 --   * Counts listing views, contact taps, searches and visits per day
@@ -99,6 +105,10 @@ alter table public.listings add column if not exists expires_at timestamptz;
 alter table public.listings add column if not exists closed_reason text
   check (closed_reason in ('sold', 'rented', 'leased', 'booked', 'withdrawn'));
 alter table public.listings add column if not exists closed_at timestamptz;
+-- Featured (paid) listings show first until this time. Only admins set it.
+alter table public.listings add column if not exists featured_until timestamptz;
+-- When phone notifications about this listing were sent (once, after approval).
+alter table public.listings add column if not exists pushed_at timestamptz;
 
 -- Allowed statuses (older databases may have a narrower rule; replace it).
 do $$
@@ -186,8 +196,9 @@ begin
       new.verified := false;
       new.reel := null;
       new.closed_reason := null;
+      new.featured_until := null;
     end if;
-    if app_user then new.notified_at := null; end if;
+    if app_user then new.notified_at := null; new.pushed_at := null; end if;
     if new.public_id is null or new.public_id = '' then
       -- e.g. HR-48213 = House for Rent, LS-90412 = Land for Sale
       loop
@@ -203,7 +214,9 @@ begin
     new.public_id := old.public_id;
     new.created_at := old.created_at;
     new.updated_at := now();
-    if app_user then new.notified_at := old.notified_at; end if;
+    if app_user then new.notified_at := old.notified_at; new.pushed_at := old.pushed_at; end if;
+    -- Only admins feature a listing (owners pay you first).
+    if app_user and not public.is_admin() then new.featured_until := old.featured_until; end if;
     if app_user and not public.is_admin() and not owner_action then
       -- An owner's edit goes back for review before it shows on the map again,
       -- and the documents need checking again before it is marked verified.
@@ -272,7 +285,7 @@ update public.listings set lat = lat where exact_lat is null;
 revoke select on public.listings from anon, authenticated;
 grant select (id, public_id, owner_id, category, deal, title, area, lat, lng, price, details,
               description, video, photos, status, review_note, verified, reel, created_at, updated_at,
-              price_value, specs, confirmed_at, expires_at, closed_reason, closed_at)
+              price_value, specs, confirmed_at, expires_at, closed_reason, closed_at, featured_until)
   on public.listings to anon, authenticated;
 
 -- Real locations, for the listing's owner and for admins only.
@@ -452,9 +465,13 @@ create table if not exists public.enquiries (
   status         text not null default 'new' check (status in ('new', 'handled'))
 );
 -- enquiry = saved by the assistant; visit = site visit booked in the app; alert = "tell me when
--- something like this comes up", with the visitor's wishes in criteria.
-alter table public.enquiries add column if not exists kind text not null default 'enquiry'
-  check (kind in ('enquiry', 'visit', 'alert'));
+-- something like this comes up", with the visitor's wishes in criteria; booking = a BnB stay request.
+alter table public.enquiries add column if not exists kind text not null default 'enquiry';
+alter table public.enquiries drop constraint if exists enquiries_kind_check;
+alter table public.enquiries add constraint enquiries_kind_check check (kind in ('enquiry', 'visit', 'alert', 'booking'));
+alter table public.enquiries add column if not exists stay_from date;
+alter table public.enquiries add column if not exists stay_to date;
+alter table public.enquiries add column if not exists guests int check (guests between 1 and 30);
 alter table public.enquiries add column if not exists criteria jsonb check (pg_column_size(criteria) < 2000);
 alter table public.enquiries add column if not exists visit_date date;
 alter table public.enquiries add column if not exists visit_slot text check (char_length(visit_slot) <= 40);
@@ -469,14 +486,127 @@ begin
   end loop;
 end $$;
 -- Only admins read and update enquiries. The assistant (server side) adds enquiries;
--- visitors can add site-visit bookings and alerts from the app, but never read any back.
+-- visitors can add site visits, alerts and BnB booking requests from the app, but never read any back.
 create policy "enquiries: visitors book visits and set alerts" on public.enquiries
   for insert to anon, authenticated
-  with check (kind in ('visit', 'alert') and status = 'new' and source = 'app' and notified_at is null
-              and (kind <> 'visit' or (visit_date between current_date and current_date + 60)));
+  with check (kind in ('visit', 'alert', 'booking') and status = 'new' and source = 'app' and notified_at is null
+              and (kind <> 'visit' or (visit_date between current_date and current_date + 60))
+              and (kind <> 'booking' or (stay_from >= current_date and stay_to > stay_from
+                                         and stay_to <= stay_from + 60 and stay_from <= current_date + 365)));
 create policy "enquiries: admins read" on public.enquiries for select to authenticated using (public.is_admin());
 create policy "enquiries: admins update" on public.enquiries for update to authenticated using (public.is_admin()) with check (public.is_admin());
 create policy "enquiries: admins delete" on public.enquiries for delete to authenticated using (public.is_admin());
+
+-- ---------- BnB availability ----------
+-- Occupied periods of a BnB stay. Visitors see only the times (to show "Occupied until ..."
+-- and grey out booked nights); the owner and admins add and remove them.
+create table if not exists public.bnb_blocks (
+  id         uuid primary key default gen_random_uuid(),
+  listing_id uuid not null references public.listings (id) on delete cascade,
+  starts_at  timestamptz not null,
+  ends_at    timestamptz not null,
+  created_at timestamptz not null default now(),
+  constraint bnb_block_order check (ends_at > starts_at and ends_at - starts_at <= interval '370 days')
+);
+create index if not exists bnb_blocks_listing_idx on public.bnb_blocks (listing_id, ends_at);
+alter table public.bnb_blocks enable row level security;
+
+create or replace function public.is_public_bnb(lid uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.listings l
+                 where l.id = lid and l.deal = 'bnb' and l.status = 'active');
+$$;
+grant execute on function public.is_public_bnb(uuid) to anon, authenticated;
+
+do $$
+declare p record;
+begin
+  for p in select policyname from pg_policies where schemaname = 'public' and tablename = 'bnb_blocks' loop
+    execute format('drop policy %I on public.bnb_blocks', p.policyname);
+  end loop;
+end $$;
+create policy "bnb: anyone sees occupied times of live stays" on public.bnb_blocks
+  for select using (public.is_public_bnb(listing_id) or public.owns_listing(listing_id) or public.is_admin());
+create policy "bnb: owner or admin marks occupied" on public.bnb_blocks
+  for insert to authenticated
+  with check ((public.owns_listing(listing_id) or public.is_admin())
+              and exists (select 1 from public.listings l where l.id = listing_id and l.deal = 'bnb'));
+create policy "bnb: owner or admin frees dates" on public.bnb_blocks
+  for delete to authenticated using (public.owns_listing(listing_id) or public.is_admin());
+
+-- ---------- Reviews ----------
+create table if not exists public.reviews (
+  id         uuid primary key default gen_random_uuid(),
+  listing_id uuid not null references public.listings (id) on delete cascade,
+  rating     int  not null check (rating between 1 and 5),
+  comment    text check (char_length(comment) <= 600),
+  name       text not null check (char_length(name) between 1 and 60),
+  phone      text check (char_length(phone) between 10 and 20),
+  status     text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  reply      text check (char_length(reply) <= 400),
+  created_at timestamptz not null default now()
+);
+-- The owner of the listing can answer a published review.
+alter table public.reviews add column if not exists owner_reply text check (char_length(owner_reply) <= 400);
+alter table public.reviews add column if not exists owner_reply_at timestamptz;
+create index if not exists reviews_listing_idx on public.reviews (listing_id, status);
+alter table public.reviews enable row level security;
+do $$
+declare p record;
+begin
+  for p in select policyname from pg_policies where schemaname = 'public' and tablename = 'reviews' loop
+    execute format('drop policy %I on public.reviews', p.policyname);
+  end loop;
+end $$;
+-- Visitors add reviews (waiting for approval) on live listings; everyone reads approved ones.
+create policy "reviews: anyone writes one for a live listing" on public.reviews
+  for insert to anon, authenticated
+  with check (status = 'pending' and reply is null
+              and exists (select 1 from public.listings l where l.id = listing_id and l.status = 'active'));
+create policy "reviews: approved are public, admins see all" on public.reviews
+  for select using (status = 'approved' or public.is_admin());
+create policy "reviews: admins approve and reply" on public.reviews
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy "reviews: owners answer published reviews of their listings" on public.reviews
+  for update to authenticated using (status = 'approved' and public.owns_listing(listing_id))
+  with check (status = 'approved' and public.owns_listing(listing_id));
+create policy "reviews: admins delete" on public.reviews
+  for delete to authenticated using (public.is_admin());
+-- The reviewer's phone number is only for checking that a review is genuine: never public.
+revoke select on public.reviews from anon, authenticated;
+grant select (id, listing_id, rating, comment, name, status, reply, created_at, owner_reply, owner_reply_at) on public.reviews to anon, authenticated;
+-- Owners can change only their own reply. For sale and BnB the owner stays private,
+-- so a reply with a phone number, email or link is refused.
+create or replace function public.reviews_guard()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null and not public.is_admin() then
+    new.id := old.id; new.listing_id := old.listing_id; new.rating := old.rating; new.comment := old.comment;
+    new.name := old.name; new.phone := old.phone; new.status := old.status; new.reply := old.reply;
+    new.created_at := old.created_at;
+    new.owner_reply := nullif(btrim(new.owner_reply), '');
+    if new.owner_reply is not null
+       and not exists (select 1 from public.listings l where l.id = new.listing_id and l.deal in ('rent', 'lease'))
+       and (new.owner_reply ~* '(@|wa\.me|https?://|www\.)' or new.owner_reply ~ '(\d[\s().+-]*){10,}') then
+      raise exception 'Please do not put phone numbers, emails or links in your reply.';
+    end if;
+  end if;
+  if new.owner_reply is distinct from old.owner_reply then
+    new.owner_reply_at := case when new.owner_reply is null then null else now() end;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists reviews_guard on public.reviews;
+create trigger reviews_guard before update on public.reviews
+  for each row execute function public.reviews_guard();
+create or replace function public.review_phones(ids uuid[])
+returns table (id uuid, phone text)
+language sql stable security definer set search_path = public as $$
+  select r.id, r.phone from public.reviews r where r.id = any(ids) and public.is_admin();
+$$;
+revoke execute on function public.review_phones(uuid[]) from public, anon;
+grant execute on function public.review_phones(uuid[]) to authenticated;
 
 -- ---------- Daily chat limit per visitor (keeps AI costs predictable) ----------
 create table if not exists public.assistant_usage (
@@ -568,3 +698,48 @@ grant execute on function public.admin_stats(int) to authenticated;
 -- insert into public.admins (user_id)
 -- select id from auth.users where email = 'you@example.com'
 -- on conflict do nothing;
+
+-- ---------- Phone notifications ("Alert me" on this phone) ----------
+-- A phone's push address and what the visitor is looking for. Nobody reads these from the
+-- app; the assistant function (server side) sends a notification when a matching listing
+-- is approved. Visitors add and remove them only through the two functions below.
+create table if not exists public.push_subscriptions (
+  id         uuid primary key default gen_random_uuid(),
+  endpoint   text not null check (char_length(endpoint) between 20 and 1000 and endpoint ~ '^https://'),
+  p256dh     text not null check (char_length(p256dh) between 40 and 200),
+  auth       text not null check (char_length(auth) between 10 and 100),
+  criteria   jsonb not null default '{}'::jsonb check (pg_column_size(criteria) < 2000),
+  lang       text not null default 'en' check (lang in ('en', 'te', 'hi')),
+  created_at timestamptz not null default now(),
+  unique (endpoint, criteria)
+);
+alter table public.push_subscriptions enable row level security;
+revoke all on public.push_subscriptions from anon, authenticated;
+
+create or replace function public.push_subscribe(p_endpoint text, p_p256dh text, p_auth text, p_criteria jsonb, p_lang text default 'en')
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.push_subscriptions (endpoint, p256dh, auth, criteria, lang)
+  values (p_endpoint, p_p256dh, p_auth, coalesce(p_criteria, '{}'::jsonb), coalesce(p_lang, 'en'))
+  on conflict (endpoint, criteria) do update set p256dh = excluded.p256dh, auth = excluded.auth, lang = excluded.lang, created_at = now();
+  update public.push_subscriptions set p256dh = p_p256dh, auth = p_auth, lang = coalesce(p_lang, 'en') where endpoint = p_endpoint;
+  -- At most 5 alerts per phone: keep the newest.
+  delete from public.push_subscriptions where endpoint = p_endpoint and id not in
+    (select id from public.push_subscriptions where endpoint = p_endpoint order by created_at desc limit 5);
+end;
+$$;
+create or replace function public.push_unsubscribe(p_endpoint text)
+returns void language sql security definer set search_path = public as $$
+  delete from public.push_subscriptions where endpoint = p_endpoint;
+$$;
+grant execute on function public.push_subscribe(text, text, text, jsonb, text) to anon, authenticated;
+grant execute on function public.push_unsubscribe(text) to anon, authenticated;
+
+-- Keys the assistant function creates for itself (the notification signing key).
+-- Readable only with the server's secret key, never from the app.
+create table if not exists public.app_keys (
+  name  text primary key,
+  value text not null
+);
+alter table public.app_keys enable row level security;
+revoke all on public.app_keys from anon, authenticated;

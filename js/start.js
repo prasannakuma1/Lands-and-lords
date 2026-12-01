@@ -90,7 +90,7 @@ async function start() {
   initSupabase();
   try { if (!sessionStorage.getItem("landsnlords.visit")) { sessionStorage.setItem("landsnlords.visit", "1"); track("visit", ""); } } catch (e) {}
   $("postBtn").addEventListener("click", () => {
-    if (pickMode) { pickMode = null; $("notice").hidden = true; updateFab(); viewPost(); return; }
+    if (pickMode) { stopDrawing(); viewPost(); return; }
     session ? viewHome() : viewAuth("in");
   });
   $("panelClose").addEventListener("click", closePanel);
@@ -99,6 +99,8 @@ async function start() {
   $("settingsBtn").addEventListener("click", viewSettings);
   $("listBtn").addEventListener("click", () => viewList());
   $("compareBtn").addEventListener("click", viewCompare);
+  $("drawUndo").addEventListener("click", () => { drawPts.pop(); renderDraw(); });
+  $("drawDone").addEventListener("click", finishDrawing);
   initViewer();
   initChat();
   initMap();

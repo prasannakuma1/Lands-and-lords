@@ -1,7 +1,8 @@
 /* Owner accounts, posting, my listings, alerts and site visits (Supabase). */
 let sb = null, session = null, isAdmin = false, pickMode = null, draftMarker = null;
 const newDraft = () => ({ id: null, publicId: "", wasStatus: "", photos: [], removed: [], videoFile: null, videoUrl: "", youtube: "", nudged: false,
-  category: "house", deal: "rent", title: "", area: "", priceValue: "", specs: {}, description: "", ownerName: "", ownerPhone: "", lat: null, lng: null, files: [] });
+  category: "house", deal: "rent", title: "", area: "", priceValue: "", specs: {}, description: "", ownerName: "", ownerPhone: "", lat: null, lng: null, files: [],
+  boundary: null, surveyNo: "", layoutNo: "" });
 let draft = newDraft();
 const STATUS_TEXT = { pending: "Waiting for approval", active: "Live on the map", rejected: "Not approved", closed: "Closed", expired: "Expired" };
 const CLOSED_TEXT = { sold: "Sold", rented: "Rented", leased: "Leased", booked: "Booked", withdrawn: "Withdrawn" };
@@ -11,14 +12,14 @@ const CLOSE_LABEL = { rent: "Mark as rented", sale: "Mark as sold", lease: "Mark
    hidden columns; owners and admins get it through exact_locations(). */
 const BASE_COLS = "id,public_id,owner_id,category,deal,title,area,lat,lng,price,details,description,video,photos,status,review_note,verified,reel,created_at";
 const LISTING_COLS = BASE_COLS + ",price_value,specs,expires_at,closed_reason,closed_at";
-const COL_SETS = [LISTING_COLS + ",featured_until", LISTING_COLS, BASE_COLS];
+const COL_SETS = [LISTING_COLS + ",featured_until,boundary_shape,boundary_map,docs_verified", LISTING_COLS + ",featured_until", LISTING_COLS, BASE_COLS];
 /* Run a listings query with all columns; if the database is older than this app
    (supabase/schema.sql not re-run yet), run it again with the older columns. */
 async function listingsQuery(build, extra) {
   let res;
   for (let i = 0; i < COL_SETS.length; i++) {
     res = await build(sb.from("listings").select(COL_SETS[i] + (extra || "")), i === COL_SETS.length - 1);
-    if (!(res.error && /price_value|specs|expires_at|closed_|featured|column/i.test(res.error.message || ""))) return res;
+    if (!(res.error && /price_value|specs|expires_at|closed_|featured|boundary|docs_verified|column/i.test(res.error.message || ""))) return res;
   }
   return res;
 }
@@ -30,6 +31,9 @@ const rowToListing = (r, c) => {
     video: r.video || "", photos: (r.photos || []).filter(u => /^https:\/\//.test(u)), listed: r.created_at || "",
     verified: !!r.verified, reel: r.reel || "", specs: r.specs || {}, priceValue: r.price_value ? Number(r.price_value) : null,
     expiresAt: r.expires_at || null, status: r.status, featuredUntil: r.featured_until || null,
+    boundaryShape: Array.isArray(r.boundary_shape) && r.boundary_shape.length >= 3 ? r.boundary_shape : null,
+    boundaryMap: Array.isArray(r.boundary_map) && r.boundary_map.length >= 3 ? r.boundary_map : null,
+    docsVerified: r.docs_verified || [],
     ownerName: direct ? (c.owner_name || "") : "", ownerPhone: direct ? (c.owner_phone || "") : ""
   };
 };
@@ -68,9 +72,12 @@ async function loadFromSupabase() {
     const rv = await sb.from("reviews").select("listing_id,rating").eq("status", "approved").in("listing_id", rows.map(r => r.id));
     (rv.data || []).forEach(x => { const o = ratings.get(x.listing_id) || { sum: 0, n: 0 }; o.sum += x.rating; o.n++; ratings.set(x.listing_id, o); });
   }
+  // Owners who confirmed their phone number with a code.
+  let phoneOk = new Set();
+  if (rows.length) { try { const pv = await sb.rpc("owner_phone_verified", { ids: rows.map(r => r.id) }); phoneOk = new Set((pv.data || []).map(x => x.id)); } catch (e) {} }
   return rows.map(r => {
     const g = ratings.get(r.id);
-    return Object.assign(rowToListing(r, contacts.get(r.id)), { blocks: blocks.get(r.id) || [], rating: g ? { avg: g.sum / g.n, n: g.n } : null });
+    return Object.assign(rowToListing(r, contacts.get(r.id)), { blocks: blocks.get(r.id) || [], rating: g ? { avg: g.sum / g.n, n: g.n } : null, ownerVerified: phoneOk.has(r.id) });
   });
 }
 async function reloadListings() {
@@ -330,9 +337,11 @@ function startPost() {
 async function editListing(uid) {
   const body = openPanel(t("Edit listing"));
   body.append(el("p", "msg soft", t("Loading...")));
-  const [a, b] = await Promise.all([
+  const contactQ = cols => sb.from("listing_contacts").select(cols).eq("listing_id", uid).maybeSingle();
+  const [a, b, bd] = await Promise.all([
     listingsQuery(q => q.eq("id", uid).single()),
-    sb.from("listing_contacts").select("owner_name,owner_phone").eq("listing_id", uid).maybeSingle()
+    contactQ("owner_name,owner_phone,survey_no,layout_no").then(r => r.error ? contactQ("owner_name,owner_phone") : r),
+    sb.rpc("my_boundary", { lid: uid }).then(r => r, () => ({ data: null }))
   ]);
   if (a.error || !a.data) {
     body.textContent = "";
@@ -348,7 +357,8 @@ async function editListing(uid) {
     category: r.category, deal: r.deal, title: r.title || "", area: r.area || "",
     priceValue: r.price_value ? String(r.price_value) : "", specs: sp, description: r.description || "",
     videoUrl: isUploadedVideo(r.video) ? r.video : "", youtube: isUploadedVideo(r.video) ? "" : (r.video || ""),
-    ownerName: c.owner_name || "", ownerPhone: c.owner_phone || "",
+    ownerName: c.owner_name || "", ownerPhone: c.owner_phone || "", surveyNo: c.survey_no || "", layoutNo: c.layout_no || "",
+    boundary: bd && Array.isArray(bd.data) && bd.data.length >= 3 ? bd.data : null,
     lat: exact[0], lng: exact[1], photos: (r.photos || []).slice()
   });
   clearDraftMarker(); showDraftMarker();
@@ -384,7 +394,7 @@ function renderSpecFields(box) {
     if (draft.deal === "bnb") box.append(number("guests", t("Guests it sleeps"), "3"));
   } else {
     const unit = inp("select", { id: "f_size_unit" });
-    optionsOf(unit, { sqyd: "sq yd", acre: "acres" });
+    optionsOf(unit, LAND_UNITS);
     unit.value = sp.size_unit || "sqyd";
     unit.addEventListener("change", () => { sp.size_unit = unit.value; });
     sp.size_unit = unit.value;
@@ -395,12 +405,34 @@ function renderSpecFields(box) {
   const extra = inp("input", { id: "f_extra", maxLength: 60, value: sp.extra || "", placeholder: draft.category === "house" ? t("e.g. 2nd floor, lift, car parking") : t("e.g. 40 ft road, corner plot") });
   extra.addEventListener("input", () => { sp.extra = extra.value || undefined; });
   box.append(fieldOf(t("Other details (optional)"), extra));
+  // Documents the owner has (buyers see the list, never the documents).
+  const dl = docsFor(draft);
+  if (dl.length) {
+    const have = new Set(sp.docs || []);
+    const grid = el("div", "doc-pick");
+    dl.forEach(k => {
+      const c = inp("input", { type: "checkbox", checked: have.has(k) });
+      c.addEventListener("change", () => { if (c.checked) have.add(k); else have.delete(k); sp.docs = dl.filter(x => have.has(x)); if (!sp.docs.length) delete sp.docs; });
+      const lab = el("label", "check"); lab.append(c, document.createTextNode(" " + t(DOCS[k]))); grid.append(lab);
+    });
+    box.append(el("span", "field-label", t("Documents you have")), grid,
+      el("p", "msg soft", t("Buyers see which documents are available, not the documents themselves. {app} checks the originals before marking them as checked.", { app: CONFIG.appName })));
+  }
+  if (draft.category === "land") {
+    const sv = inp("input", { id: "f_survey", maxLength: 60, value: draft.surveyNo || "", placeholder: t("e.g. 123/4A") });
+    sv.addEventListener("input", () => { draft.surveyNo = sv.value; });
+    const lp = inp("input", { id: "f_layout", maxLength: 60, value: draft.layoutNo || "", placeholder: t("e.g. LP 45/2019") });
+    lp.addEventListener("input", () => { draft.layoutNo = lp.value; });
+    const r = el("div", "two"); r.append(fieldOf(t("Survey number"), sv), fieldOf(t("Layout / LP number"), lp));
+    box.append(r, el("p", "msg soft", isDirect(draft) ? t("Shown on your listing.") : t("Only {app} sees these. They help us check the land quickly.", { app: CONFIG.appName })));
+  }
 }
 async function saveListingRow(fields, editing) {
   const run = f => editing
     ? sb.from("listings").update(f).eq("id", draft.id).select("id")
     : sb.from("listings").insert(Object.assign({ owner_id: session.user.id }, f)).select("id,public_id").single();
   let res = await run(fields);
+  if (res.error && /boundary/i.test(res.error.message || "")) { fields = Object.assign({}, fields); delete fields.boundary; res = await run(fields); }
   if (res.error && /price_value|specs|column/i.test(res.error.message || "")) {
     // Database not updated yet (supabase/schema.sql): save without the new detail columns.
     const f = Object.assign({}, fields); delete f.price_value; delete f.specs;
@@ -427,6 +459,24 @@ function viewPost() {
   const deal = inp("select", { id: "f_deal" });
   const note = el("p", "msg soft");
   const specBox = el("div", "stack");
+  // Plot boundary (land): drawn on the satellite map.
+  const plotBox = el("div", "stack");
+  const renderPlot = () => {
+    plotBox.textContent = "";
+    plotBox.hidden = draft.category !== "land";
+    if (plotBox.hidden) return;
+    const has = draft.boundary && draft.boundary.length >= 3;
+    plotBox.append(el("span", "field-label", t("Plot boundary (recommended)")));
+    if (has) {
+      const pts = toMetres(draft.boundary);
+      plotBox.append(plotSvg(pts, { h: 150 }), el("p", "msg soft", t("{n} corners · about {yd} sq yd", { n: draft.boundary.length, yd: Math.round(shapeArea(pts) * SQ_M_TO_SQYD).toLocaleString("en-IN") })));
+    } else plotBox.append(el("p", "msg soft", t("Draw your plot's outline on the satellite map. Buyers see its shape and size, which builds trust.")));
+    if (!isDirect(draft)) plotBox.append(el("p", "msg soft", t("For sales, buyers see only the shape and size, not where it is.")));
+    const r = el("div", "row");
+    r.append(btnEl(has ? t("Redraw on map") : t("Draw on map"), "btn small", startDrawing));
+    if (has) r.append(btnEl(t("Remove"), "btn small quiet", () => { draft.boundary = null; renderPlot(); }));
+    plotBox.append(r);
+  };
   // Price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh...).
   const price = inp("input", { id: "f_price", type: "text", inputMode: "numeric", value: draft.priceValue || "" });
   const priceUnit = inp("select", { id: "f_price_unit" });
@@ -451,6 +501,7 @@ function viewPost() {
       ? t("Your name and phone number are shown on your listing, so people can call or WhatsApp you.")
       : t("Your phone number is not shown on the listing. Enquiries come to {app} and we connect genuine buyers and guests with you.", { app: CONFIG.appName });
     renderSpecFields(specBox);
+    renderPlot();
     showPrice();
   };
   cat.addEventListener("change", () => { draft.category = cat.value; draft.specs = {}; fillDeals(); });
@@ -568,6 +619,7 @@ function viewPost() {
     if (draft.lat == null) return fail(t("Set the location of the property on the map."));
     const ph = digits(draft.ownerPhone);
     if (ph.length < 10 || ph.length > 13) return fail(t("Enter your 10-digit phone number."));
+    if (CONFIG.phoneOtp && !phoneVerified()) return fail(t("Verify your phone number with the code first."));
     if (draft.youtube.trim() && !youtubeId(draft.youtube)) return fail(t("The video link must be a YouTube link."));
     if (CONFIG.videoUploads && !editing && !draft.nudged && !draft.videoFile && !draft.videoUrl && !draft.youtube.trim()) {
       draft.nudged = true;
@@ -609,23 +661,31 @@ function viewPost() {
         details: composeDetails(draft.category, draft.deal, cleanSpecs, true).slice(0, 140), description: draft.description.trim(),
         video, photos: draft.photos.concat(uploaded.filter(u => !isUploadedVideo(u))).slice(0, MAX_PHOTOS), status: "pending"
       };
+      if (draft.category === "land" && draft.boundary && draft.boundary.length >= 3) fields.boundary = draft.boundary;
+      else if (editing) fields.boundary = null;
       const contact = { owner_name: draft.ownerName.trim(), owner_phone: draft.ownerPhone.trim() };
+      if (draft.category === "land") { contact.survey_no = draft.surveyNo.trim() || null; contact.layout_no = draft.layoutNo.trim() || null; }
+      const withContact = async op => {
+        let r = await op(contact);
+        if (r.error && /survey_no|layout_no/i.test(r.error.message || "")) { delete contact.survey_no; delete contact.layout_no; r = await op(contact); }
+        return r;
+      };
       const res = await saveListingRow(fields, editing);
       if (res.error) throw res.error;
       if (editing) {
         if (!res.data || !res.data.length) throw new Error(t("You can only edit your own listings."));
         savedRow = true;
-        const cu = await sb.from("listing_contacts").update(contact).eq("listing_id", draft.id).select("listing_id");
+        const cu = await withContact(c => sb.from("listing_contacts").update(c).eq("listing_id", draft.id).select("listing_id"));
         if (cu.error) throw cu.error;
         if (!cu.data || !cu.data.length) {
-          const ci = await sb.from("listing_contacts").insert(Object.assign({ listing_id: draft.id }, contact));
+          const ci = await withContact(c => sb.from("listing_contacts").insert(Object.assign({ listing_id: draft.id }, c)));
           if (ci.error) throw ci.error;
         }
         removeFiles(draft.removed);
         notifyListing(draft.id);
       } else {
         savedRow = true;
-        const con = await sb.from("listing_contacts").insert(Object.assign({ listing_id: res.data.id }, contact));
+        const con = await withContact(c => sb.from("listing_contacts").insert(Object.assign({ listing_id: res.data.id }, c)));
         if (con.error) throw con.error;
         notifyListing(res.data.id);
         posted = { id: res.data.public_id, title: fields.title, area: fields.area };
@@ -639,6 +699,8 @@ function viewPost() {
   });
 
   const two = (a, b) => { const r = el("div", "two"); r.append(a, b); return r; };
+  const phoneIn = bind("ownerPhone", "input", { type: "tel", maxLength: 15, autocomplete: "tel", inputMode: "tel" });
+  if (CONFIG.phoneOtp && phoneVerified()) { draft.ownerPhone = "+" + digits(session.user.phone); phoneIn.value = draft.ownerPhone; phoneIn.readOnly = true; }
   body.append(
     two(fieldOf(t("Property type"), cat), fieldOf(t("For"), deal)),
     fieldOf(t("Title"), bind("title", "input", { maxLength: 80, placeholder: t("e.g. 2 BHK flat, east facing") })),
@@ -653,11 +715,92 @@ function viewPost() {
       ytField
     ]),
     el("span", "field-label", t("Photos")), photoBox, addPhotos, photoNote,
-    two(fieldOf(t("Your name"), bind("ownerName", "input", { maxLength: 60, autocomplete: "name" })), fieldOf(t("Your phone"), bind("ownerPhone", "input", { type: "tel", maxLength: 15, autocomplete: "tel", inputMode: "tel" }))),
+    two(fieldOf(t("Your name"), bind("ownerName", "input", { maxLength: 60, autocomplete: "name" })), fieldOf(t("Your phone"), phoneIn)),
+    ...(CONFIG.phoneOtp ? [otpBox(phoneIn)] : []),
     note, el("span", "field-label", t("Location on the map")), locText
   );
-  const r = el("div", "row"); r.append(here, pick); body.append(r, msg, send, btnEl(editing ? t("Cancel") : t("Back"), "btn quiet", editing ? viewMine : viewHome));
+  const r = el("div", "row"); r.append(here, pick); body.append(r, plotBox, msg, send, btnEl(editing ? t("Cancel") : t("Back"), "btn quiet", editing ? viewMine : viewHome));
 }
+/* ---- Plot boundary drawing: tap the corners on the satellite map ---- */
+let drawLayer = null, drawPts = [];
+function renderDraw() {
+  if (drawLayer) drawLayer.remove();
+  drawLayer = L.layerGroup().addTo(map);
+  if (drawPts.length >= 2) L.polygon(drawPts, { color: "#f4b740", weight: 3, fillColor: "#f4b740", fillOpacity: .2, interactive: false }).addTo(drawLayer);
+  drawPts.forEach(p => L.circleMarker(p, { radius: 6, color: "#fff", weight: 2, fillColor: "#f4b740", fillOpacity: 1, interactive: false }).addTo(drawLayer));
+  $("drawInfo").textContent = drawPts.length < 3
+    ? t("Tap each corner of the plot ({n} so far).", { n: drawPts.length })
+    : t("{n} corners · about {yd} sq yd", { n: drawPts.length, yd: Math.round(shapeArea(toMetres(drawPts)) * SQ_M_TO_SQYD).toLocaleString("en-IN") });
+  $("drawDone").disabled = drawPts.length < 3;
+  $("drawUndo").disabled = !drawPts.length;
+}
+function startDrawing() {
+  if (!map) return;
+  closePanel();
+  drawPts = (draft.boundary || []).slice();
+  const c = drawPts.length ? [drawPts.reduce((n, p) => n + p[0], 0) / drawPts.length, drawPts.reduce((n, p) => n + p[1], 0) / drawPts.length]
+    : draft.lat != null ? [draft.lat, draft.lng] : null;
+  if (c) map.setView(c, Math.max(map.getZoom(), 18));
+  $("notice").textContent = t("Zoom in on your plot and tap each corner in order. Tap Done when finished.");
+  $("notice").hidden = false;
+  $("postBtn").textContent = t("Cancel");
+  $("drawBar").hidden = false;
+  pickMode = ll => { if (drawPts.length < 40) { drawPts.push([ll.lat, ll.lng]); renderDraw(); } };
+  renderDraw();
+}
+function stopDrawing() {
+  pickMode = null;
+  if (drawLayer) { drawLayer.remove(); drawLayer = null; }
+  $("drawBar").hidden = true; $("notice").hidden = true;
+  updateFab();
+}
+function finishDrawing() {
+  if (drawPts.length < 3) return;
+  draft.boundary = drawPts.map(p => [Math.round(p[0] * 1e7) / 1e7, Math.round(p[1] * 1e7) / 1e7]);
+  if (draft.lat == null) {
+    draft.lat = drawPts.reduce((n, p) => n + p[0], 0) / drawPts.length;
+    draft.lng = drawPts.reduce((n, p) => n + p[1], 0) / drawPts.length;
+  }
+  stopDrawing(); showDraftMarker(); viewPost();
+}
+
+/* ---- Owner's phone check with a one-time code (CONFIG.phoneOtp) ---- */
+const phoneVerified = () => !!(session && session.user && session.user.phone && session.user.phone_confirmed_at);
+function otpBox(phoneIn) {
+  const box = el("div", "otp");
+  if (phoneVerified()) {
+    box.append(el("p", "msg ok", "✓ " + t("Phone verified: {phone}", { phone: "+" + digits(session.user.phone) })));
+    return box;
+  }
+  const m = el("p", "msg"); m.setAttribute("role", "alert");
+  const code = inp("input", { inputMode: "numeric", maxLength: 6, placeholder: "123456", autocomplete: "one-time-code" });
+  const codeRow = el("div", "row"); codeRow.hidden = true;
+  let phone = "";
+  const sendCode = btnEl(t("Send code to verify"), "btn small", async () => {
+    const d = digits(phoneIn.value);
+    if (d.length < 10) { say(m, "err", t("Enter your 10-digit phone number.")); return; }
+    phone = "+" + (d.length === 10 ? "91" + d : d);
+    sendCode.disabled = true; say(m, "soft", t("Sending..."));
+    const res = await sb.auth.updateUser({ phone });
+    sendCode.disabled = false;
+    if (res.error) { say(m, "err", t("Could not send the code. Please try again in a minute.")); return; }
+    say(m, "soft", t("We sent a 6-digit code to {phone}.", { phone })); codeRow.hidden = false; sendCode.textContent = t("Send again"); code.focus();
+  });
+  const verify = btnEl(t("Verify"), "btn small wa", async () => {
+    if (digits(code.value).length < 6) { say(m, "err", t("Enter the 6-digit code.")); return; }
+    verify.disabled = true;
+    const res = await sb.auth.verifyOtp({ phone, token: digits(code.value), type: "phone_change" });
+    verify.disabled = false;
+    if (res.error) { say(m, "err", t("That code did not work. Check it, or send a new one.")); return; }
+    if (res.data && res.data.session) session = res.data.session;
+    else if (res.data && res.data.user && session) session = Object.assign({}, session, { user: res.data.user });
+    draft.ownerPhone = phone; toast(t("Phone verified.")); viewPost();
+  });
+  codeRow.append(code, verify);
+  box.append(el("p", "msg soft", t("To stop fake listings, we confirm your phone number with a one-time code.")), sendCode, codeRow, m);
+  return box;
+}
+
 function viewDone(edited, posted) {
   const body = openPanel(edited ? t("Changes sent") : t("Sent for approval"));
   body.append(el("p", "msg ok", edited
@@ -870,6 +1013,61 @@ function viewBookVisit(l) {
   });
   body.append(el("span", "field-label", t("Day")), days, el("span", "field-label", t("Time")), slots, who.row, msg, go);
 }
+/* ---- Make an offer (sale) ---- */
+function viewOffer(l) {
+  const body = openPanel(t("Make an offer"));
+  body.append(el("p", "msg soft", shownText(l, l.title) + " · " + shownText(l, l.area) + " · " + l.id), el("p", "", t("Asking price: {price}", { price: priceOf(l) })));
+  const amt = inp("input", { inputMode: "numeric", placeholder: l.priceValue ? String(Math.round(l.priceValue * 0.95)) : "" });
+  const shown = el("p", "msg soft");
+  amt.addEventListener("input", () => {
+    amt.value = amt.value.replace(/[^\d]/g, "");
+    const v = num(amt.value);
+    shown.textContent = v ? formatPrice(v, "sale") + (l.priceValue ? " · " + t("{pct}% of the asking price", { pct: Math.round(v / l.priceValue * 100) }) : "") : "";
+  });
+  const who = contactFields();
+  const msg = el("p", "msg"); msg.setAttribute("role", "alert");
+  const go = btnEl(t("Send offer"), "btn wa", async () => {
+    const v = num(amt.value);
+    if (!v || v < 1000) { say(msg, "err", t("Enter your offer in rupees.")); return; }
+    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
+    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    const res = await saveRequest({ kind: "offer", listing_id: l.id, offer_amount: v, name: who.name.value.trim(), phone: who.phone.value.trim(),
+      message: "Offer for " + l.title + ", " + l.area + ": " + inr(v) + (l.price ? " (asking " + l.price + ")" : "") });
+    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    body.textContent = "";
+    body.append(el("p", "msg ok", t("Offer sent. {app} will discuss it with the owner and call you.", { app: CONFIG.appName })), btnEl(t("Done"), "btn", closePanel));
+  });
+  body.append(fieldOf(t("Your offer (₹)"), amt), shown, who.row, el("p", "msg soft", t("Your offer is not binding. {app} discusses it with the owner and calls you back.", { app: CONFIG.appName })), msg, go);
+}
+/* ---- Services: home loan help, document check, rent agreement ---- */
+const SERVICES = {
+  loan: ["Home loan help", "We put you in touch with home loan partners and help with the paperwork."],
+  legal: ["Document check by an advocate", "An advocate checks the title deed, EC and link documents and tells you about any risk before you pay."],
+  agreement: ["Rent agreement", "We prepare the rent agreement for you and the owner."]
+};
+function viewService(kind, l) {
+  if (!sb) { toast(t("Could not send. Please WhatsApp or call us instead.")); return; }
+  const [title, text] = SERVICES[kind];
+  const body = openPanel(t(title));
+  body.append(el("p", "", t(text)), el("p", "msg soft", t("We call you to explain the details and charges.")));
+  if (l) body.append(el("p", "msg soft", shownText(l, l.title) + " · " + l.id));
+  const note = inp("textarea", { maxLength: 300, placeholder: t("Anything we should know? (optional)") });
+  const who = contactFields();
+  const msg = el("p", "msg"); msg.setAttribute("role", "alert");
+  const go = btnEl(t("Request a call back"), "btn wa", async () => {
+    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
+    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    const res = await saveRequest({ kind: "service", service: kind, listing_id: l ? l.id : null, name: who.name.value.trim(), phone: who.phone.value.trim(),
+      message: title + (l ? " · " + l.title + ", " + l.area : "") + (note.value.trim() ? " · " + note.value.trim() : "") });
+    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    body.textContent = "";
+    body.append(el("p", "msg ok", t("Thank you. We will call you soon.")), btnEl(t("Done"), "btn", closePanel));
+  });
+  body.append(fieldOf(t("Note"), note), who.row, msg, go);
+}
+
 /* ---- Reviews (visitors write; admins approve before they show) ---- */
 function reviewItem(rv) {
   const d = el("div", "review");

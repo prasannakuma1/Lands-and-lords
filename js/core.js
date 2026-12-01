@@ -20,6 +20,27 @@ const TENANTS = { family: "Family", bachelors: "Bachelors", any: "Anyone" };
 const APPROVAL = { vmrda: "VMRDA", dtcp: "DTCP", rera: "RERA", panchayat: "Panchayat", other: "Other", unsure: "Not sure" };
 const BHKS = [1, 2, 3, 4, 5];
 const SQYD_PER_ACRE = 4840;
+/* Land units used in Andhra Pradesh: 1 acre = 100 cents = 40 guntas = 4,840 sq yd (gajalu). */
+const SQYD_PER = { sqyd: 1, cent: 48.4, gunta: 121, acre: SQYD_PER_ACRE };
+const LAND_UNITS = { sqyd: "sq yd", cent: "cents", gunta: "guntas", acre: "acres" };
+const PER_UNIT = { sqyd: "{amt} / sq yd", cent: "{amt} / cent", gunta: "{amt} / gunta", acre: "{amt} / acre" };
+function landSizeText(sp, tr) {
+  tr = tr || t;
+  const u = SQYD_PER[sp.size_unit] ? sp.size_unit : "sqyd";
+  return (u === "sqyd" ? Number(sp.size).toLocaleString("en-IN") : trimNum(sp.size)) + " " + tr(LAND_UNITS[u]);
+}
+/* The same land size in the other common units, e.g. "= 242 sq yd · 5 cents · 0.05 acres". */
+function landSizeAlso(sp) {
+  const yd = landSqyd(sp);
+  if (!yd) return "";
+  const u = SQYD_PER[sp.size_unit] ? sp.size_unit : "sqyd";
+  const out = [];
+  if (u !== "sqyd") out.push(Math.round(yd).toLocaleString("en-IN") + " " + t("sq yd"));
+  if (u !== "cent") out.push(trimNum(yd / SQYD_PER.cent) + " " + t("cents"));
+  if (u !== "acre" && yd >= SQYD_PER.cent * 20) out.push(trimNum(yd / SQYD_PER_ACRE) + " " + t("acres"));
+  if (u !== "gunta" && yd >= SQYD_PER.gunta * 2 && u !== "sqyd") out.push(trimNum(yd / SQYD_PER.gunta) + " " + t("guntas"));
+  return out.length ? "= " + out.join(" · ") : "";
+}
 /* How long a live listing stays up before the owner must confirm it (matches listing_lifetime
    in supabase/schema.sql). null = BnB stays run continuously until the owner stops them. */
 const LIFETIME_DAYS = (category, deal) => deal === "bnb" ? null : category === "house" && deal === "rent" ? 15 : category === "land" ? 60 : 30;
@@ -62,6 +83,8 @@ const ICONS = {
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   compare: '<path d="M7 4 3 8l4 4M3 8h13M17 12l4 4-4 4M21 16H8"/>',
   star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+  tag: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+  ruler: '<path d="M3 17 17 3l4 4L7 21z"/><path d="m7 13 2 2M10 10l2 2M13 7l2 2"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'
 };
 function icon(name) {
@@ -135,7 +158,7 @@ function composeDetails(category, deal, sp, english) {
     if (deal === "bnb" && sp.guests) parts.push(tr("Sleeps {n}", { n: sp.guests }));
   } else {
     if (sp.kind && LAND_KINDS[sp.kind]) parts.push(tr(LAND_KINDS[sp.kind]));
-    if (sp.size) parts.push(sp.size_unit === "acre" ? trimNum(sp.size) + " " + tr("acres") : Number(sp.size).toLocaleString("en-IN") + " " + tr("sq yd"));
+    if (sp.size) parts.push(landSizeText(sp, tr));
     if (sp.facing && FACING[sp.facing]) parts.push(tr("{dir} facing", { dir: tr(FACING[sp.facing]) }));
     if (sp.approval && APPROVAL[sp.approval] && sp.approval !== "unsure" && sp.approval !== "other") parts.push(tr("{body} approved", { body: APPROVAL[sp.approval] }));
   }
@@ -300,7 +323,7 @@ const emptyFilters = () => ({
 });
 let filters = Object.assign(emptyFilters(), store.get("filters", {}));
 const num = v => { const n = parseFloat(String(v).replace(/[^\d.]/g, "")); return isFinite(n) ? n : null; };
-function landSqyd(sp) { return sp.size ? (sp.size_unit === "acre" ? sp.size * SQYD_PER_ACRE : sp.size) : null; }
+function landSqyd(sp) { return sp.size ? sp.size * (SQYD_PER[sp.size_unit] || 1) : null; }
 function matchesFilters(l, f) {
   f = f || filters[l.category];
   const sp = l.specs || {};
@@ -365,6 +388,7 @@ function applyStaticText() {
   $("layerBtn").setAttribute("aria-label", t("Switch between satellite and street map")); $("layerBtn").textContent = t("Map");
   $("zoomIn").setAttribute("aria-label", t("Zoom in")); $("zoomOut").setAttribute("aria-label", t("Zoom out"));
   $("locate").setAttribute("aria-label", t("Show my location"));
+  $("drawUndo").textContent = t("Undo"); $("drawDone").textContent = t("Done");
   $("settingsBtn").setAttribute("aria-label", t("Settings")); $("settingsBtn").title = t("Settings");
   $("postBtn").textContent = t("+ Post property");
   $("chatBtnText").textContent = t("Ask us");
@@ -715,6 +739,9 @@ function setSelected(id) {
   // Sale and BnB pins are shown about 300 m from the real spot, so mark the general area.
   if (map && sel && !isDirect(sel) && !sel.sample)
     areaCircle = L.circle([sel.lat, sel.lng], { radius: 400, color: "#f4b740", weight: 2, dashArray: "6 6", fillColor: "#f4b740", fillOpacity: .12, interactive: false }).addTo(map);
+  // Rent and lease land: the plot outline the owner drew, on the satellite map.
+  else if (map && sel && sel.boundaryMap)
+    areaCircle = L.polygon(sel.boundaryMap, { color: "#f4b740", weight: 3, fillColor: "#f4b740", fillOpacity: .18, interactive: false }).addTo(map);
   [prev, id].forEach(k => {
     if (k == null) return;
     const m = markers.get(k), l = listings.find(x => x.id === k);
@@ -823,6 +850,7 @@ function openListing(id) {
   if (map) map.panTo([l.lat, l.lng]);
   try { history.replaceState(null, "", "#" + encodeURIComponent(id)); } catch (e) {}
   track("view", l.id);
+  if (!l.sample) { const rec = [l.id].concat(store.get("recent", []).filter(x => x !== l.id)).slice(0, 12); store.set("recent", rec); }
 
   const s = $("sheet");
   s.textContent = "";
@@ -834,6 +862,7 @@ function openListing(id) {
   if (isFeatured(l)) badges.append(featuredBadge());
   badges.append(el("span", "badge " + l.deal, dealLabel(l)), el("span", "badge", l.id));
   if (l.verified) badges.append(verifiedBadge());
+  if (l.ownerVerified) badges.append(el("span", "badge phonev", "📱 " + t("Phone verified")));
   if (hasVideo(l)) badges.append(el("span", "badge vid", "▶ " + t("Video tour")));
   if (isNew(l)) badges.append(el("span", "badge new", t("New")));
   const av = availabilityBadge(l); if (av) badges.prepend(av);
@@ -886,9 +915,17 @@ function openListing(id) {
   money.append(el("div", "price", priceOf(l)));
   const det = detailsOf(l);
   if (det) money.append(el("p", "facts", shownText(l, det)));
+  if (l.category === "land" && l.specs && l.specs.size) { const also = landSizeAlso(l.specs); if (also) money.append(el("p", "msg soft", also)); }
   s.append(money);
+  const guide = priceGuide(l);
+  if (guide) s.append(guide);
   if (l.description) s.append(el("p", "desc", shownText(l, l.description)));
+  if (l.boundaryShape) s.append(plotSection(l));
+  const docs = docsSection(l);
+  if (docs) s.append(docs);
   if (l.deal === "sale" && l.priceValue > 0) s.append(emiBox(l));
+  if (l.deal === "rent" && l.category === "house" && !l.sample && typeof sb !== "undefined" && sb)
+    s.append(serviceLink(t("Need a rent agreement? We prepare it for you."), "agreement", l));
   s.append(nearbySection(l));
   if (!l.sample && typeof sb !== "undefined" && sb) s.append(reviewsSection(l));
 
@@ -954,6 +991,10 @@ function openListing(id) {
     if (stay && !l.sample && typeof sb !== "undefined" && sb) waStay.classList.remove("wa");
     btns.append(waStay, callButton(t("Call"), CONFIG.callNumber || CONFIG.whatsappNumber, tapped));
     if (l.deal === "sale" && !l.sample && typeof sb !== "undefined" && sb) {
+      const of = el("button", "btn offer"); of.type = "button";
+      of.append(icon("tag"), document.createTextNode(t("Make an offer")));
+      of.addEventListener("click", () => viewOffer(l));
+      btns.append(of);
       const bv = el("button", "btn visit"); bv.type = "button";
       bv.append(icon("calendar"), document.createTextNode(t("Book a site visit")));
       bv.addEventListener("click", () => viewBookVisit(l));
@@ -983,6 +1024,131 @@ function openListing(id) {
   s.append(c);
   s.hidden = false;
 }
+/* ---- Plot boundary (drawn by the owner on the satellite map) ---- */
+const SQ_M_TO_SQYD = 1.19599, M_TO_FT = 3.28084;
+/* Area in square metres of an outline given as [x, y] metres. */
+function shapeArea(pts) {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0] * q[1] - q[0] * p[1]; }
+  return Math.abs(a) / 2;
+}
+/* [lat, lng] corners to [x, y] metres around their centre (as the database does). */
+function toMetres(latlngs) {
+  const clat = latlngs.reduce((n, p) => n + p[0], 0) / latlngs.length, clng = latlngs.reduce((n, p) => n + p[1], 0) / latlngs.length;
+  return latlngs.map(p => [(p[1] - clng) * 111320 * Math.cos(clat * Math.PI / 180), (p[0] - clat) * 110574]);
+}
+function plotSvg(pts, opts) {
+  opts = opts || {};
+  const W = opts.w || 300, H = opts.h || 200, pad = 34;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const sc = Math.min((W - pad * 2) / Math.max(1, maxX - minX), (H - pad * 2) / Math.max(1, maxY - minY));
+  const ox = (W - (maxX - minX) * sc) / 2, oy = (H - (maxY - minY) * sc) / 2;
+  const P = pts.map(p => [ox + (p[0] - minX) * sc, H - (oy + (p[1] - minY) * sc)]);
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.setAttribute("class", "plot-svg"); svg.setAttribute("role", "img");
+  const poly = document.createElementNS(NS, "polygon");
+  poly.setAttribute("points", P.map(p => p.join(",")).join(" "));
+  svg.append(poly);
+  if (!opts.bare) P.forEach((p, i) => {
+    const q = P[(i + 1) % P.length], a = pts[i], b = pts[(i + 1) % pts.length];
+    const ft = Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) * M_TO_FT);
+    const tx = document.createElementNS(NS, "text");
+    const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2, cx = W / 2, cy = H / 2;
+    const dx = mx - cx, dy = my - cy, d = Math.hypot(dx, dy) || 1;
+    tx.setAttribute("x", (mx + dx / d * 14).toFixed(1)); tx.setAttribute("y", (my + dy / d * 14 + 4).toFixed(1));
+    tx.textContent = ft + " ft";
+    svg.append(tx);
+  });
+  return svg;
+}
+function plotSection(l) {
+  const pts = l.boundaryShape;
+  const sec = el("section", "plot");
+  const h = el("div", "row spread");
+  const title = el("h3"); title.append(icon("ruler"), document.createTextNode(t("Plot shape and size")));
+  h.append(title);
+  sec.append(h, plotSvg(pts));
+  const m2 = shapeArea(pts), yd = m2 * SQ_M_TO_SQYD;
+  sec.append(el("p", "plot-area", t("About {yd} sq yd · {cents} cents · {m2} sq m", { yd: Math.round(yd).toLocaleString("en-IN"), cents: trimNum(yd / SQYD_PER.cent), m2: Math.round(m2).toLocaleString("en-IN") })));
+  sec.append(el("p", "msg soft", l.boundaryMap
+    ? t("Drawn by the owner on the satellite map (shown in gold on the map). Measurements are approximate; the survey sketch is final.")
+    : t("Drawn by the owner on the satellite map. Measurements are approximate; the survey sketch is final. The exact spot is shared on a site visit.")));
+  return sec;
+}
+
+/* ---- Documents (owner says they have them; admin ticks the ones checked) ---- */
+const DOCS = {
+  deed: "Sale deed / title deed", link: "Link documents (previous deeds)", ec: "Encumbrance certificate (EC)",
+  passbook: "Pattadar passbook / 1-B", fmb: "Survey sketch (FMB)", layout: "Layout approval (LP number)",
+  nala: "Land conversion (NALA)", plan: "Approved building plan", oc: "Occupancy certificate", tax: "Property tax receipts"
+};
+function docsFor(l) {
+  if (l.category === "land") return l.deal === "sale" ? ["deed", "link", "ec", "passbook", "fmb", "layout", "nala", "tax"] : ["passbook", "ec", "fmb"];
+  return l.deal === "sale" ? ["deed", "link", "ec", "plan", "oc", "tax"] : [];
+}
+const docsHave = l => ((l.specs && l.specs.docs) || []).filter(k => docsFor(l).includes(k));
+const docsChecked = l => (l.docsVerified || []).filter(k => docsFor(l).includes(k));
+function docsSummary(l) {
+  const have = docsHave(l), chk = docsChecked(l), all = docsFor(l);
+  if (!all.length || !(have.length || chk.length)) return "";
+  const n = new Set(have.concat(chk)).size;
+  return t("{n} of {all} available", { n, all: all.length }) + (chk.length ? " · " + t("{n} checked by us", { n: chk.length }) : "");
+}
+function docsSection(l) {
+  const all = docsFor(l), have = docsHave(l), chk = docsChecked(l);
+  if (!all.length || !(have.length || chk.length)) return null;
+  const sec = el("section", "docs");
+  const h = el("div", "row spread");
+  h.append(el("h3", "", t("Documents")), el("span", "msg soft", docsSummary(l)));
+  sec.append(h);
+  const ul = el("ul", "doc-list");
+  all.forEach(k => {
+    const st = chk.includes(k) ? "checked" : have.includes(k) ? "have" : "missing";
+    const li = el("li", "doc " + st);
+    li.append(el("span", "doc-ico", st === "checked" ? "✓" : st === "have" ? "○" : "–"), el("span", "doc-name", t(DOCS[k])),
+      el("span", "doc-st", st === "checked" ? t("Checked by {app}", { app: CONFIG.appName }) : st === "have" ? t("Owner has it") : t("Not mentioned")));
+    ul.append(li);
+  });
+  sec.append(ul, el("p", "msg soft", t("See the originals before you pay any advance. {app} checks them with you at the site visit.", { app: CONFIG.appName })));
+  if (l.deal === "sale" && !l.sample && typeof sb !== "undefined" && sb) sec.append(serviceLink(t("Get the documents checked by an advocate"), "legal", l));
+  return sec;
+}
+function serviceLink(text, kind, l) {
+  const b = btnEl(text + " →", "linkish service-link", () => viewService(kind, l));
+  return b;
+}
+
+/* ---- Area price guide (from listings on the map) ---- */
+function priceBasis(l) {
+  const sp = l.specs || {};
+  if (!(l.priceValue > 0)) return null;
+  if (l.category === "land" && l.deal === "sale") { const yd = landSqyd(sp); return yd ? { v: l.priceValue / yd, unit: "sqyd" } : null; }
+  if (l.category === "house" && l.deal === "sale") return sp.sqft > 0 ? { v: l.priceValue / sp.sqft, unit: "sqft" } : null;
+  if (l.category === "house" && l.deal === "rent") return sp.bhk ? { v: l.priceValue, unit: "month", bhk: sp.bhk } : null;
+  return null;
+}
+function priceGuide(l) {
+  const me = priceBasis(l);
+  if (!me) return null;
+  const near = listings.filter(o => o !== l && o.category === l.category && o.deal === l.deal && !o.sample && !isExpired(o) && km([l.lat, l.lng], [o.lat, o.lng]) <= 3)
+    .map(priceBasis).filter(b => b && (me.unit !== "month" || b.bhk === me.bhk)).map(b => b.v).sort((a, b) => a - b);
+  if (near.length < 2) return null;
+  const mid = near.length % 2 ? near[(near.length - 1) / 2] : (near[near.length / 2 - 1] + near[near.length / 2]) / 2;
+  const fmt = v => me.unit === "sqyd" ? t("{amt} / sq yd", { amt: inr(v) }) : me.unit === "sqft" ? t("{amt} / sq ft", { amt: inr(v) }) : inr(v) + " " + t("/ month");
+  const what = me.unit === "sqyd" ? t("plots for sale") : me.unit === "sqft" ? t("houses for sale") : t("{n} BHK homes for rent", { n: me.bhk >= 5 ? "5+" : me.bhk });
+  const diff = Math.round((me.v - mid) / mid * 100);
+  const box = el("div", "guide");
+  box.append(el("strong", "", t("Price guide")));
+  box.append(el("p", "", t("Typical for {what} within 3 km: {price} ({n} listings).", { what, price: fmt(mid), n: near.length })));
+  box.append(el("p", "guide-me " + (diff <= -5 ? "low" : diff >= 5 ? "high" : "fair"),
+    Math.abs(diff) < 5 ? t("This one: {price}, about the usual price.", { price: fmt(me.v) })
+      : diff < 0 ? t("This one: {price}, {pct}% below typical.", { price: fmt(me.v), pct: -diff })
+        : t("This one: {price}, {pct}% above typical.", { price: fmt(me.v), pct: diff })));
+  return box;
+}
+
 /* ---- EMI calculator (sale listings) ---- */
 function emiOf(loan, ratePct, years) {
   const r = ratePct / 1200, n = Math.round(years * 12);
@@ -1015,6 +1181,7 @@ function emiBox(l) {
   const grid = el("div", "emi-grid");
   grid.append(field(t("Down payment (%)"), "down", 0, 90, 5), field(t("Interest (% a year)"), "rate", 1, 20, 0.1), field(t("Years"), "years", 1, 30, 1));
   d.append(sum, grid, out, el("p", "msg soft", t("A rough guide only. The bank decides the final rate and loan amount.")));
+  if (!l.sample && typeof sb !== "undefined" && sb) d.append(serviceLink(t("Get help with a home loan"), "loan", l));
   calc();
   return d;
 }
@@ -1128,7 +1295,7 @@ function perUnitPrice(l) {
   const sp = l.specs || {};
   if (l.deal !== "sale" || !(l.priceValue > 0)) return "";
   if (l.category === "house" && sp.sqft > 0) return t("{amt} / sq ft", { amt: inr(l.priceValue / sp.sqft) });
-  if (l.category === "land" && sp.size > 0) return sp.size_unit === "acre" ? t("{amt} / acre", { amt: shortInr(l.priceValue / sp.size, t) }) : t("{amt} / sq yd", { amt: inr(l.priceValue / sp.size) });
+  if (l.category === "land" && sp.size > 0) { const u = SQYD_PER[sp.size_unit] ? sp.size_unit : "sqyd"; const per = l.priceValue / sp.size; return t(PER_UNIT[u], { amt: per >= 1e5 ? shortInr(per, t) : inr(per) }); }
   return "";
 }
 function viewCompare() {
@@ -1151,7 +1318,7 @@ function viewCompare() {
   const sp = l => l.specs || {};
   const sizeOf = l => l.category === "house"
     ? (sp(l).sqft ? Number(sp(l).sqft).toLocaleString("en-IN") + " " + t("sq ft") : "")
-    : (sp(l).size ? (sp(l).size_unit === "acre" ? trimNum(sp(l).size) + " " + t("acres") : Number(sp(l).size).toLocaleString("en-IN") + " " + t("sq yd")) : "");
+    : (sp(l).size ? landSizeText(sp(l)) : "");
   const sameDeal = items.every(l => l.deal === items[0].deal) && items.length > 1;
   const cheapest = sameDeal && items.every(l => l.priceValue > 0) ? Math.min(...items.map(l => l.priceValue)) : null;
   const rows = [
@@ -1167,6 +1334,8 @@ function viewCompare() {
     [t("Approval"), l => APPROVAL[sp(l).approval] && sp(l).approval !== "unsure" ? t(APPROVAL[sp(l).approval]) : ""],
     [t("Sleeps"), l => l.deal === "bnb" && sp(l).guests ? String(sp(l).guests) : ""],
     [t("Availability"), l => l.deal === "bnb" ? (occupiedUntil(l) ? t("Occupied until {when}", { when: fmtDateTime(occupiedUntil(l)) }) : t("Available now")) : ""],
+    [t("Plot shape"), l => l.boundaryShape ? t("Drawn on map") + " · " + Math.round(shapeArea(l.boundaryShape) * SQ_M_TO_SQYD).toLocaleString("en-IN") + " " + t("sq yd") : ""],
+    [t("Documents"), l => { const d = docsSummary(l); return d ? d : ""; }],
     [t("Rating"), l => ratingOf(l) ? "★ " + ratingOf(l).avg.toFixed(1) + " (" + ratingOf(l).n + ")" : ""],
     [t("Video tour"), l => hasVideo(l) ? "✓" : ""],
     [t("Verified"), l => l.verified ? "✓" : ""],
@@ -1346,6 +1515,9 @@ function viewList(mode) {
   if (listMode === "saved") {
     items = listings.filter(l => saved.has(l.id) && !isExpired(l));
     title = t("Saved");
+  } else if (listMode === "recent") {
+    items = store.get("recent", []).map(id => listings.find(l => l.id === id)).filter(l => l && !isExpired(l));
+    title = t("Recently viewed");
   } else if (listMode === "near") {
     items = bounds ? shown.filter(l => bounds.contains([l.lat, l.lng])) : shown;
     title = t("{kind} in this area", { kind });
@@ -1365,11 +1537,11 @@ function viewList(mode) {
     items = shown.slice().sort((a, b) => (a.priceValue == null) - (b.priceValue == null) || (up ? a.priceValue - b.priceValue : b.priceValue - a.priceValue));
     title = up ? t("Lowest price first") : t("Highest price first");
   }
-  items = availableFirst(items);
+  if (listMode !== "recent") items = availableFirst(items);
   const body = openPanel(title + " (" + items.length + ")");
   const tabs = el("div", "tabs");
   const savedCount = listings.filter(l => saved.has(l.id)).length;
-  [["near", t("Nearest")], ["new", t("Newest")], ["top", t("Top rated")], ["cheap", t("Price ↑")], ["dear", t("Price ↓")], ["saved", t("Saved") + (savedCount ? " · " + savedCount : "")]].forEach(([k, label]) => {
+  [["near", t("Nearest")], ["new", t("Newest")], ["top", t("Top rated")], ["cheap", t("Price ↑")], ["dear", t("Price ↓")], ["saved", t("Saved") + (savedCount ? " · " + savedCount : "")], ["recent", t("Recent")]].forEach(([k, label]) => {
     const b = btnEl(label, "tab", () => viewList(k));
     b.setAttribute("aria-pressed", String(listMode === k));
     tabs.append(b);
@@ -1381,10 +1553,10 @@ function viewList(mode) {
   body.append(tabs);
   if (note) body.append(el("p", "msg soft", note));
   if (!items.length) {
-    body.append(el("p", "msg soft", listMode === "saved" ? t("Tap the heart on any listing to save it here.") : activeFilterCount() ? t("Nothing matches your filters.") : t("No listings in this category yet.")));
+    body.append(el("p", "msg soft", listMode === "saved" ? t("Tap the heart on any listing to save it here.") : listMode === "recent" ? t("Listings you open appear here.") : activeFilterCount() ? t("Nothing matches your filters.") : t("No listings in this category yet.")));
   }
   items.forEach(l => body.append(listCard(l)));
-  if (listMode !== "saved") {
+  if (listMode !== "saved" && listMode !== "recent") {
     const al = btnEl("", "btn alert-me", () => viewAlert());
     al.append(icon("bell"), document.createTextNode(t("Didn't find it? Alert me when something comes up")));
     body.append(al);
@@ -1493,6 +1665,11 @@ function viewAbout() {
     t("Owners: posting is free. Every listing is checked by {app} before it appears on the map. Listings marked Verified have had their documents checked by us.", { app: n }),
     t("Listings stay fresh: owners confirm every few weeks that a property is still available, or it leaves the map."),
     t("Many listings have a video tour, so you can see the property before you travel for a visit."));
+  const sv = el("section", "about services");
+  sv.append(el("h3", "", t("Our services")));
+  if (typeof sb !== "undefined" && sb) Object.keys(SERVICES).forEach(k => sv.append(serviceLink(t(SERVICES[k][0]), k, null)));
+  sv.append(el("p", "msg soft", t("Site visits, price negotiation and registration support come with every sale through {app}.", { app: n })));
+  body.append(sv);
   sec(t("Privacy"),
     t("When you post a property we store your email address, the listing details and photos, and your name and phone number."),
     t("Your phone number is shown to visitors only for rent and lease listings. For sales and stays it is seen only by {app}.", { app: n }),

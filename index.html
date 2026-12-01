@@ -664,6 +664,49 @@ button.brand { border: 0; background: none; padding: 0; margin: 0; color: inheri
 .lcard-price .rating { margin-left: 6px; font-weight: 400; }
 
 /* ---------- Install (Android / iPhone) ---------- */
+/* Plot drawing, plot shape, documents, price guide */
+.draw-bar { position: absolute; z-index: 1200; left: 50%; transform: translateX(-50%); bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  display: flex; align-items: center; gap: 8px; background: var(--harbour-deep); color: #fff; padding: 8px 10px 8px 14px; border-radius: 14px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.4); font-size: 13.5px; width: max-content; max-width: calc(100% - 24px); }
+.draw-bar #drawInfo { flex: 1; min-width: 0; }
+.draw-bar .btn { flex: none; }
+.draw-bar .btn.quiet { background: rgba(255,255,255,.14); color: #fff; border-color: transparent; }
+.plot, .docs { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
+.plot h3, .docs h3 { margin: 0; font: 600 16px/1.3 var(--font-display); display: flex; align-items: center; gap: 6px; }
+.plot h3 .ico { width: 18px; height: 18px; }
+.plot.small { border: 0; padding: 0; }
+.plot-svg { width: 100%; max-height: 210px; background: #eef3f1; border-radius: 10px; }
+.plot-svg polygon { fill: rgba(244,183,64,.28); stroke: #c98a08; stroke-width: 2.5; stroke-linejoin: round; }
+.plot-svg text { font: 600 11px var(--font-body); fill: var(--ink); text-anchor: middle; }
+.plot-area { margin: 0; font-weight: 700; }
+.doc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.doc { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.doc:last-child { border-bottom: 0; }
+.doc-ico { font-weight: 700; text-align: center; }
+.doc-st { font-size: 12px; color: var(--ink-soft); text-align: right; }
+.doc.checked .doc-ico, .doc.checked .doc-st { color: #0f7a3d; }
+.doc.checked .doc-st { font-weight: 600; }
+.doc.missing { color: var(--ink-soft); }
+.doc-pick, .doc-admin { display: flex; flex-direction: column; gap: 6px; }
+.guide { background: #eef5f6; border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.guide p { margin: 0; }
+.guide-me { font-weight: 600; }
+.guide-me.low { color: #0f7a3d; } .guide-me.high { color: #a0400d; }
+.linkish.service-link { background: none; border: 0; padding: 4px 0; color: var(--harbour); font: 600 14px var(--font-body); text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.btn.offer { background: #fff6dc; color: #6b4700; border-color: #f0cf7a; }
+.badge.phonev { background: #e3effc; color: #174a8c; }
+.otp { display: flex; flex-direction: column; gap: 8px; }
+.otp .row input { width: 120px; letter-spacing: 3px; }
+.stage-box { border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 4px; }
+.stage-box summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; list-style: none; }
+.stage-box summary::-webkit-details-marker { display: none; }
+.stage-box[open] summary { margin-bottom: 8px; }
+.stage-box .field { margin-bottom: 6px; }
+.pill.stage-won { background: #d8f1e2; color: #0f5c31; } .pill.stage-lost { background: #eee; color: #666; }
+.pill.stage-negotiating { background: #fdeccd; color: #6b4700; } .pill.stage-contacted, .pill.stage-visit { background: #dbe8fb; color: #174a8c; }
+.offer-line { font-weight: 700; }
+.tile.deal .tile-n { color: #0f7a3d; }
+.services { display: flex; flex-direction: column; gap: 6px; }
 /* Featured listings */
 .badge.feat { background: linear-gradient(135deg, #f7d774, #e9a91c); color: #4a3200; }
 .pin.feat { box-shadow: 0 0 0 3px #f2b705, 0 3px 8px rgba(0,0,0,.45); }
@@ -797,6 +840,11 @@ table.compare td .btn { margin: 0 4px 4px 0; }
   </form>
   <div class="suggest" id="suggest" hidden></div>
   <div class="notice" id="notice" hidden></div>
+  <div class="draw-bar" id="drawBar" hidden>
+    <span id="drawInfo"></span>
+    <button type="button" class="btn small quiet" id="drawUndo">Undo</button>
+    <button type="button" class="btn small wa" id="drawDone">Done</button>
+  </div>
   <div class="loading" id="loading" role="status"><span class="spin" aria-hidden="true"></span><span id="loadingText">Loading listings</span></div>
   <div class="tools">
     <button class="tool" id="listBtn" type="button" aria-label="Show listings as a list" title="List">
@@ -893,6 +941,9 @@ const CONFIG = {
   // Price you charge owners to feature a listing for 30 days, e.g. "₹499". Shown on the owner's
   // "Get featured" button; leave "" to have owners ask you on WhatsApp.
   featuredPrice: "",
+  // true: owners must confirm their phone number with an SMS code before posting.
+  // Needs an SMS provider in Supabase first (see SETUP.md, "Phone check for owners").
+  phoneOtp: false,
 
   // Video tours. You post owners' videos as reels on your own Instagram account and paste
   // the reel link in Review listings. Your Instagram profile link is shown on the About page.

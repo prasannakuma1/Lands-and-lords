@@ -109,6 +109,14 @@ alter table public.listings add column if not exists closed_at timestamptz;
 alter table public.listings add column if not exists featured_until timestamptz;
 -- When phone notifications about this listing were sent (once, after approval).
 alter table public.listings add column if not exists pushed_at timestamptz;
+-- Plot boundary drawn by the owner: corners as [lat, lng]. Private, like exact_lat/exact_lng.
+-- The guard below derives boundary_shape (the outline in metres, no position: safe for
+-- sale listings) and boundary_map (the real outline, only for rent and lease).
+alter table public.listings add column if not exists boundary jsonb;
+alter table public.listings add column if not exists boundary_shape jsonb;
+alter table public.listings add column if not exists boundary_map jsonb;
+-- Documents the admin has checked (e.g. {ec, passbook}). Only admins set it.
+alter table public.listings add column if not exists docs_verified text[] not null default '{}';
 
 -- Allowed statuses (older databases may have a narrower rule; replace it).
 do $$
@@ -136,6 +144,9 @@ create table if not exists public.listing_contacts (
   owner_name  text check (char_length(owner_name) <= 60),
   owner_phone text check (char_length(owner_phone) <= 15)
 );
+-- Land records: kept with the owner's contact, so for sales only the owner and admins see them.
+alter table public.listing_contacts add column if not exists survey_no text check (char_length(survey_no) <= 60);
+alter table public.listing_contacts add column if not exists layout_no text check (char_length(layout_no) <= 60);
 
 -- ---------- Helper functions ----------
 create or replace function public.is_admin()
@@ -187,6 +198,9 @@ declare
   candidate text;
   ang double precision;
   dist double precision;
+  ok boolean;
+  clat double precision;
+  clng double precision;
 begin
   if tg_op = 'INSERT' then
     if app_user then new.owner_id := auth.uid(); end if;
@@ -197,6 +211,7 @@ begin
       new.reel := null;
       new.closed_reason := null;
       new.featured_until := null;
+      new.docs_verified := '{}';
     end if;
     if app_user then new.notified_at := null; new.pushed_at := null; end if;
     if new.public_id is null or new.public_id = '' then
@@ -216,7 +231,11 @@ begin
     new.updated_at := now();
     if app_user then new.notified_at := old.notified_at; new.pushed_at := old.pushed_at; end if;
     -- Only admins feature a listing (owners pay you first).
-    if app_user and not public.is_admin() then new.featured_until := old.featured_until; end if;
+    if app_user and not public.is_admin() then
+      new.featured_until := old.featured_until;
+      -- An owner's edit means the documents need checking again.
+      new.docs_verified := case when owner_action then old.docs_verified else '{}' end;
+    end if;
     if app_user and not public.is_admin() and not owner_action then
       -- An owner's edit goes back for review before it shows on the map again,
       -- and the documents need checking again before it is marked verified.
@@ -254,6 +273,30 @@ begin
     new.lng := old.lng;
   end if;
 
+  -- Plot boundary: 3 to 40 corners, all within about 3 km of the real location.
+  if new.boundary is not null then
+    if jsonb_typeof(new.boundary) <> 'array' or jsonb_array_length(new.boundary) not between 3 and 40 then
+      new.boundary := null;
+    else
+      select bool_and(jsonb_typeof(p) = 'array' and jsonb_array_length(p) = 2
+                      and jsonb_typeof(p->0) = 'number' and jsonb_typeof(p->1) = 'number'
+                      and abs((p->>0)::float8 - new.exact_lat) < 0.03 and abs((p->>1)::float8 - new.exact_lng) < 0.03)
+        into ok from jsonb_array_elements(new.boundary) p;
+      if not coalesce(ok, false) then new.boundary := null; end if;
+    end if;
+  end if;
+  if new.boundary is null then
+    new.boundary_shape := null;
+    new.boundary_map := null;
+  else
+    select avg((p->>0)::float8), avg((p->>1)::float8) into clat, clng from jsonb_array_elements(new.boundary) p;
+    select jsonb_agg(jsonb_build_array(
+             round((((p->>1)::float8 - clng) * 111320 * cos(radians(clat)))::numeric, 1),
+             round((((p->>0)::float8 - clat) * 110574)::numeric, 1)) order by ord)
+      into new.boundary_shape from jsonb_array_elements(new.boundary) with ordinality as e(p, ord);
+    new.boundary_map := case when new.deal in ('rent', 'lease') then new.boundary else null end;
+  end if;
+
   -- Freshness. The clock (re)starts when a listing goes live and when the owner
   -- confirms it is still available; it runs for listing_lifetime().
   if new.status = 'active' then
@@ -285,7 +328,8 @@ update public.listings set lat = lat where exact_lat is null;
 revoke select on public.listings from anon, authenticated;
 grant select (id, public_id, owner_id, category, deal, title, area, lat, lng, price, details,
               description, video, photos, status, review_note, verified, reel, created_at, updated_at,
-              price_value, specs, confirmed_at, expires_at, closed_reason, closed_at, featured_until)
+              price_value, specs, confirmed_at, expires_at, closed_reason, closed_at, featured_until,
+              boundary_shape, boundary_map, docs_verified)
   on public.listings to anon, authenticated;
 
 -- Real locations, for the listing's owner and for admins only.
@@ -468,7 +512,17 @@ create table if not exists public.enquiries (
 -- something like this comes up", with the visitor's wishes in criteria; booking = a BnB stay request.
 alter table public.enquiries add column if not exists kind text not null default 'enquiry';
 alter table public.enquiries drop constraint if exists enquiries_kind_check;
-alter table public.enquiries add constraint enquiries_kind_check check (kind in ('enquiry', 'visit', 'alert', 'booking'));
+alter table public.enquiries add constraint enquiries_kind_check check (kind in ('enquiry', 'visit', 'alert', 'booking', 'offer', 'service'));
+-- offer = "Make an offer" on a sale listing; service = home loan help, document check or rent agreement.
+alter table public.enquiries add column if not exists offer_amount numeric(14, 0) check (offer_amount > 0);
+alter table public.enquiries add column if not exists service text check (service in ('loan', 'legal', 'agreement'));
+-- Deal tracker (admin only): where each lead is, and what it earned.
+alter table public.enquiries add column if not exists stage text not null default 'new'
+  check (stage in ('new', 'contacted', 'visit', 'negotiating', 'won', 'lost'));
+alter table public.enquiries add column if not exists stage_at timestamptz;
+alter table public.enquiries add column if not exists deal_value numeric(14, 0) check (deal_value >= 0);
+alter table public.enquiries add column if not exists commission numeric(14, 0) check (commission >= 0);
+alter table public.enquiries add column if not exists notes text check (char_length(notes) <= 1000);
 alter table public.enquiries add column if not exists stay_from date;
 alter table public.enquiries add column if not exists stay_to date;
 alter table public.enquiries add column if not exists guests int check (guests between 1 and 30);
@@ -489,7 +543,10 @@ end $$;
 -- visitors can add site visits, alerts and BnB booking requests from the app, but never read any back.
 create policy "enquiries: visitors book visits and set alerts" on public.enquiries
   for insert to anon, authenticated
-  with check (kind in ('visit', 'alert', 'booking') and status = 'new' and source = 'app' and notified_at is null
+  with check (kind in ('visit', 'alert', 'booking', 'offer', 'service') and status = 'new' and source = 'app' and notified_at is null
+              and stage = 'new' and stage_at is null and deal_value is null and commission is null and notes is null
+              and (kind <> 'offer' or (listing_id is not null and offer_amount is not null))
+              and (kind <> 'service' or service is not null)
               and (kind <> 'visit' or (visit_date between current_date and current_date + 60))
               and (kind <> 'booking' or (stay_from >= current_date and stay_to > stay_from
                                          and stay_to <= stay_from + 60 and stay_from <= current_date + 365)));
@@ -743,3 +800,32 @@ create table if not exists public.app_keys (
 );
 alter table public.app_keys enable row level security;
 revoke all on public.app_keys from anon, authenticated;
+
+-- ---------- Plot boundary for the owner's own edit form ----------
+create or replace function public.my_boundary(lid uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select l.boundary from public.listings l where l.id = lid and (l.owner_id = auth.uid() or public.is_admin());
+$$;
+revoke execute on function public.my_boundary(uuid) from public, anon;
+grant execute on function public.my_boundary(uuid) to authenticated;
+
+-- ---------- Owners who confirmed their phone number with a code (OTP) ----------
+create or replace function public.owner_phone_verified(ids uuid[])
+returns table (id uuid) language sql stable security definer set search_path = public as $$
+  select l.id from public.listings l join auth.users u on u.id = l.owner_id
+  where l.id = any(ids) and u.phone_confirmed_at is not null
+    and (l.status = 'active' or l.owner_id = auth.uid() or public.is_admin());
+$$;
+grant execute on function public.owner_phone_verified(uuid[]) to anon, authenticated;
+
+-- ---------- Deal tracker: note when a lead moves to a new stage ----------
+create or replace function public.enquiries_stage()
+returns trigger language plpgsql as $$
+begin
+  if new.stage is distinct from old.stage then new.stage_at := now(); end if;
+  return new;
+end;
+$$;
+drop trigger if exists enquiries_stage on public.enquiries;
+create trigger enquiries_stage before update on public.enquiries
+  for each row execute function public.enquiries_stage();

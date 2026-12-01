@@ -40,12 +40,14 @@ async function viewAdmin(tab) {
     if (tab === "expiring") return old ? q.eq("status", "none") : q.eq("status", "active").lt("expires_at", soon).order("expires_at", { ascending: true });
     if (tab === "active") return (old ? q : q.or("expires_at.is.null,expires_at.gt." + now)).eq("status", "active").order("created_at", { ascending: false });
     return q.eq("status", tab).order("created_at", { ascending: tab === "pending" });
-  }, ",listing_contacts(owner_name,owner_phone)");
+  }, ",listing_contacts(owner_name,owner_phone,survey_no,layout_no)");
   if (error) { say(msg, "err", t("Could not load. Are you signed in as the admin?")); return; }
-  const [exact, alertsRes] = await Promise.all([
+  const [exact, alertsRes, phoneRes] = await Promise.all([
     exactLocations(data.map(r => r.id)),
-    tab === "pending" || tab === "active" ? sb.from("enquiries").select("id,name,phone,criteria").eq("kind", "alert").eq("status", "new") : Promise.resolve({ data: [] })
+    tab === "pending" || tab === "active" ? sb.from("enquiries").select("id,name,phone,criteria").eq("kind", "alert").eq("status", "new") : Promise.resolve({ data: [] }),
+    sb.rpc("owner_phone_verified", { ids: data.map(r => r.id) }).then(r => r, () => ({ data: [] }))
   ]);
+  const phoneOk = new Set(((phoneRes && phoneRes.data) || []).map(x => x.id));
   const alerts = (alertsRes && alertsRes.data) || [];
   msg.textContent = data.length ? "" : ({ pending: t("Nothing is waiting for approval."), active: t("No live listings yet."), expiring: t("Nothing is expiring in the next 3 days."), closed: t("No closed listings."), rejected: t("No rejected listings.") })[tab];
   data.forEach(r => {
@@ -61,6 +63,13 @@ async function viewAdmin(tab) {
     if (r.description) card.append(el("p", "", r.description));
     const own = el("p", "", t("Owner: {name} · {phone}", { name: (c && c.owner_name) || t("no name"), phone: (c && c.owner_phone) || t("no phone") }));
     own.style.fontWeight = "600"; card.append(own);
+    card.append(el("p", phoneOk.has(r.id) ? "msg ok" : "msg soft", phoneOk.has(r.id) ? "📱 " + t("Owner's phone verified with a code") : t("Owner's phone not verified with a code")));
+    if (c && (c.survey_no || c.layout_no)) card.append(el("p", "", [c.survey_no ? t("Survey no. {no}", { no: c.survey_no }) : "", c.layout_no ? t("Layout / LP no. {no}", { no: c.layout_no }) : ""].filter(Boolean).join(" · ")));
+    if (l.boundaryShape) {
+      const pb = el("div", "plot small");
+      pb.append(plotSvg(l.boundaryShape, { h: 130 }), el("p", "msg soft", t("Plot drawn by owner: about {yd} sq yd", { yd: Math.round(shapeArea(l.boundaryShape) * SQ_M_TO_SQYD).toLocaleString("en-IN") })));
+      card.append(pb);
+    }
     if (r.status === "closed") card.append(el("p", "note", t("Closed: {why}{when}", { why: t(CLOSED_TEXT[r.closed_reason] || "Closed"), when: r.closed_at ? " · " + dateFmt(r.closed_at) : "" })));
     if (tab === "expiring" && r.expires_at) card.append(el("p", "note warn", daysText(r.expires_at)));
     if (r.review_note) card.append(el("p", "note", t("Note to owner: {note}", { note: r.review_note })));
@@ -162,6 +171,26 @@ async function viewAdmin(tab) {
     } else acts.append(approve);
     if (tab !== "closed") card.append(reelRow);
     if (tab === "pending" || tab === "rejected" || tab === "closed") card.append(verRow);
+    // Documents: the owner says they have them; tick the ones you have checked yourself.
+    const dl = docsFor(l);
+    if (dl.length) {
+      const have = new Set((r.specs && r.specs.docs) || []), done1 = new Set(r.docs_verified || []);
+      const box = el("div", "doc-admin");
+      box.append(el("span", "field-label", t("Documents (○ owner has it, tick when you have checked the original)")));
+      dl.forEach(k => {
+        const cb = inp("input", { type: "checkbox", checked: done1.has(k) });
+        cb.addEventListener("change", () => { if (cb.checked) done1.add(k); else done1.delete(k); });
+        const lab = el("label", "check"); lab.append(cb, document.createTextNode(" " + (have.has(k) ? "○ " : "") + t(DOCS[k]))); box.append(lab);
+      });
+      const sd = btnEl(t("Save document checks"), "btn small", async () => {
+        sd.disabled = true;
+        const res = await sb.from("listings").update({ docs_verified: dl.filter(k => done1.has(k)) }).eq("id", r.id);
+        if (res.error) { sd.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+        done(t("Document checks saved."));
+      });
+      box.append(sd);
+      card.append(box);
+    }
     card.append(reasonBox, acts); body.append(card);
   });
   body.append(btnEl(t("Back"), "btn quiet", viewHome));
@@ -171,22 +200,24 @@ async function viewAdmin(tab) {
 async function viewEnquiries(tab) {
   const body = openPanel(t("Enquiries"));
   const tabs = el("div", "tabs");
-  [["new", t("New")], ["booking", t("BnB bookings")], ["visit", t("Site visits")], ["alert", t("Alerts")], ["handled", t("Handled")]].forEach(([k, label]) => {
+  [["new", t("New")], ["deals", t("Deals")], ["booking", t("BnB bookings")], ["visit", t("Site visits")], ["alert", t("Alerts")], ["handled", t("Handled")]].forEach(([k, label]) => {
     const b = btnEl(label, "tab", () => viewEnquiries(k)); b.setAttribute("aria-pressed", String(tab === k)); tabs.append(b);
   });
   body.append(tabs);
   const msg = el("p", "msg soft", t("Loading..."));
   body.append(msg);
   let q = sb.from("enquiries").select("*");
-  if (tab === "handled") q = q.eq("status", "handled").order("created_at", { ascending: false });
+  if (tab === "deals") q = q.neq("stage", "new").order("stage_at", { ascending: false, nullsFirst: false });
+  else if (tab === "handled") q = q.eq("status", "handled").order("created_at", { ascending: false });
   else if (tab === "visit") q = q.eq("status", "new").eq("kind", "visit").order("visit_date", { ascending: true });
   else if (tab === "alert") q = q.eq("status", "new").eq("kind", "alert").order("created_at", { ascending: false });
   else if (tab === "booking") q = q.eq("status", "new").eq("kind", "booking").order("stay_from", { ascending: true });
-  else q = q.eq("status", "new").eq("kind", "enquiry").order("created_at", { ascending: false });
+  else q = q.eq("status", "new").in("kind", ["enquiry", "offer", "service"]).order("created_at", { ascending: false });
   let { data, error } = await q.limit(150);
   if (error && tab === "new") ({ data, error } = await sb.from("enquiries").select("*").eq("status", "new").order("created_at", { ascending: false }).limit(150));
   if (error) { say(msg, "err", t("Could not load enquiries. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
-  msg.textContent = data.length ? "" : ({ new: t("No new enquiries. The assistant saves them here when visitors leave their number."), booking: t("No BnB booking requests."), visit: t("No site visits booked."), alert: t("No alerts yet. Visitors can ask to be told when something matching comes up."), handled: t("Nothing here yet.") })[tab];
+  if (tab === "deals") body.append(dealSummary(data));
+  msg.textContent = data.length ? "" : ({ deals: t("No deals yet. Move a lead to \"Contacted\" or later to track it here."), new: t("No new enquiries. The assistant saves them here when visitors leave their number."), booking: t("No BnB booking requests."), visit: t("No site visits booked."), alert: t("No alerts yet. Visitors can ask to be told when something matching comes up."), handled: t("Nothing here yet.") })[tab];
   let lastDay = null;
   data.forEach(e => {
     if (tab === "visit" && e.visit_date !== lastDay) {
@@ -195,13 +226,15 @@ async function viewEnquiries(tab) {
     }
     const card = el("div", "item");
     const top = el("div", "row");
-    const kindLabel = { visit: t("Site visit"), alert: t("Alert"), enquiry: t("Chat"), booking: t("BnB booking") }[e.kind || "enquiry"];
+    const kindLabel = { visit: t("Site visit"), alert: t("Alert"), enquiry: t("Chat"), booking: t("BnB booking"), offer: t("Offer"),
+      service: e.service && SERVICES[e.service] ? t(SERVICES[e.service][0]) : t("Service") }[e.kind || "enquiry"];
     top.append(el("span", "pill " + (e.kind || "enquiry"), kindLabel));
     if (e.listing_id) top.append(btnEl(e.listing_id, "pill linkish", () => { closePanel(); focusListing(e.listing_id); }));
     top.append(el("span", "when", new Date(e.created_at).toLocaleString(LOCALE, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })));
     card.append(top, el("h3", "", e.name + " · " + e.phone));
     if (e.kind === "visit") card.append(el("p", "", "📅 " + (e.visit_date ? dateFmt(e.visit_date + "T12:00:00", { weekday: "short", day: "numeric", month: "short" }) : "") + " · " + t(e.visit_slot || "")));
     if (e.kind === "booking" && e.stay_from) card.append(el("p", "", "🛏 " + fmtDateTime(atHour(e.stay_from, CHECKIN_HOUR)) + " → " + fmtDateTime(atHour(e.stay_to, CHECKOUT_HOUR)) + " · " + t("{n} guests", { n: e.guests || 1 })));
+    if (e.offer_amount) card.append(el("p", "offer-line", "🏷 " + t("Offer: {amt}", { amt: inr(Number(e.offer_amount)) })));
     if (e.message) card.append(el("p", "", e.message));
     if (e.preferred_time) card.append(el("p", "msg soft", t("Best time: {time}", { time: e.preferred_time })));
     const acts = el("div", "row");
@@ -227,9 +260,52 @@ async function viewEnquiries(tab) {
       if (res.error) { toast(t("Could not update. Try again.")); return; }
       updateFab(); viewEnquiries(tab);
     }));
-    card.append(acts); body.append(card);
+    card.append(acts, stageBox(e, () => viewEnquiries(tab)));
+    body.append(card);
   });
   body.append(btnEl(t("Back"), "btn quiet", viewHome));
+}
+
+/* ---- Deal tracker: each lead's stage, deal value and your commission ---- */
+const STAGES = { new: "New lead", contacted: "Contacted", visit: "Site visit done", negotiating: "Negotiating", won: "Deal done", lost: "Lost" };
+function stageBox(e, after) {
+  const box = el("details", "stage-box");
+  const cur = e.stage || "new";
+  const sum = el("summary");
+  sum.append(el("span", "pill stage-" + cur, t(STAGES[cur])));
+  if (cur === "won" && e.commission) sum.append(el("span", "msg ok", t("Commission {amt}", { amt: inr(Number(e.commission)) })));
+  sum.append(el("span", "msg soft", t("Track this deal")));
+  box.append(sum);
+  const sel = inp("select"); optionsOf(sel, STAGES); sel.value = cur;
+  const val = inp("input", { inputMode: "numeric", value: e.deal_value || "", placeholder: "7500000" });
+  const com = inp("input", { inputMode: "numeric", value: e.commission || "", placeholder: "75000" });
+  [val, com].forEach(x => x.addEventListener("input", () => { x.value = x.value.replace(/[^\d]/g, ""); }));
+  const money = el("div", "two"); money.append(fieldOf(t("Deal value (₹)"), val), fieldOf(t("Your commission (₹)"), com));
+  const showMoney = () => { money.hidden = !["negotiating", "won"].includes(sel.value); };
+  sel.addEventListener("change", showMoney); showMoney();
+  const notes = inp("textarea", { maxLength: 1000, value: e.notes || "", placeholder: t("e.g. Wants to visit on Sunday; budget 70 lakh") });
+  const save = btnEl(t("Save"), "btn small wa", async () => {
+    save.disabled = true;
+    const upd = { stage: sel.value, notes: notes.value.trim() || null, deal_value: num(val.value), commission: num(com.value) };
+    if (sel.value === "won" || sel.value === "lost") upd.status = "handled";
+    const res = await sb.from("enquiries").update(upd).eq("id", e.id);
+    if (res.error) { save.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+    toast(sel.value === "won" ? t("Congratulations! Deal saved.") : t("Saved.")); updateFab(); after();
+  });
+  box.append(fieldOf(t("Stage"), sel), money, fieldOf(t("Notes"), notes), save);
+  return box;
+}
+function dealSummary(rows) {
+  const box = el("div", "tiles");
+  const count = k => rows.filter(r => r.stage === k).length;
+  const month = new Date(); month.setDate(1); month.setHours(0, 0, 0, 0);
+  const won = rows.filter(r => r.stage === "won");
+  const sumOf = list => list.reduce((n, r) => n + Number(r.commission || 0), 0);
+  [[t("In progress"), count("contacted") + count("visit") + count("negotiating")], [t("Deals done"), won.length],
+   [t("Commission this month"), inr(sumOf(won.filter(r => r.stage_at && new Date(r.stage_at) >= month)))], [t("Commission in total"), inr(sumOf(won))]].forEach(([label, v]) => {
+    const tile = el("div", "tile"); tile.append(el("span", "tile-n", String(v)), el("span", "tile-l", label)); box.append(tile);
+  });
+  return box;
 }
 
 /* ---- reviews (admin only): approve, reject, reply ---- */
@@ -295,6 +371,18 @@ async function viewDashboard(days) {
     const tile = el("div", "tile"); tile.append(el("span", "tile-n", fmt(v)), el("span", "tile-l", label)); tiles.append(tile);
   });
   body.append(tiles);
+  // Deals closed in this period (deal tracker).
+  const since = new Date(Date.now() - days * DAY).toISOString();
+  const dl = await sb.from("enquiries").select("stage,commission,stage_at").neq("stage", "new");
+  if (!dl.error && dl.data) {
+    const won = dl.data.filter(r => r.stage === "won" && r.stage_at && r.stage_at >= since);
+    const open = dl.data.filter(r => ["contacted", "visit", "negotiating"].includes(r.stage)).length;
+    const dt = el("div", "tiles");
+    [[t("Deals done"), fmt(won.length)], [t("Commission earned"), inr(won.reduce((n, r) => n + Number(r.commission || 0), 0))], [t("Deals in progress"), fmt(open)]].forEach(([label, v]) => {
+      const tile = el("div", "tile deal"); tile.append(el("span", "tile-n", v), el("span", "tile-l", label)); dt.append(tile);
+    });
+    body.append(dt);
+  }
 
   // App visits per day: one series, so no legend; the heading names it.
   const byDay = new Map((data.daily || []).map(d => [String(d.day).slice(0, 10), Number(d.visits)]));

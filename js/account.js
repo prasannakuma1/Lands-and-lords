@@ -1,0 +1,840 @@
+/* Owner accounts, posting, my listings, alerts and site visits (Supabase). */
+let sb = null, session = null, isAdmin = false, pickMode = null, draftMarker = null;
+const newDraft = () => ({ id: null, publicId: "", wasStatus: "", photos: [], removed: [], videoFile: null, videoUrl: "", youtube: "", nudged: false,
+  category: "house", deal: "rent", title: "", area: "", priceValue: "", specs: {}, description: "", ownerName: "", ownerPhone: "", lat: null, lng: null, files: [] });
+let draft = newDraft();
+const STATUS_TEXT = { pending: "Waiting for approval", active: "Live on the map", rejected: "Not approved", closed: "Closed", expired: "Expired" };
+const CLOSED_TEXT = { sold: "Sold", rented: "Rented", leased: "Leased", booked: "Booked", withdrawn: "Withdrawn" };
+const CLOSE_LABEL = { rent: "Mark as rented", sale: "Mark as sold", lease: "Mark as leased", bnb: "Stop listing" };
+
+/* Columns visitors may read. The real location of sale and BnB listings is in
+   hidden columns; owners and admins get it through exact_locations(). */
+const BASE_COLS = "id,public_id,owner_id,category,deal,title,area,lat,lng,price,details,description,video,photos,status,review_note,verified,reel,created_at";
+const LISTING_COLS = BASE_COLS + ",price_value,specs,expires_at,closed_reason,closed_at";
+/* Run a listings query with all columns; if the database is older than this app
+   (supabase/schema.sql not re-run yet), run it again with the older columns. */
+async function listingsQuery(build, extra) {
+  let res = await build(sb.from("listings").select(LISTING_COLS + (extra || "")));
+  if (res.error && /price_value|specs|expires_at|closed_|column/i.test(res.error.message || "")) res = await build(sb.from("listings").select(BASE_COLS + (extra || "")), true);
+  return res;
+}
+const rowToListing = (r, c) => {
+  const direct = isDirect(r); c = c || {};
+  return {
+    id: r.public_id, uid: r.id, category: r.category, deal: r.deal, title: r.title, area: r.area,
+    lat: r.lat, lng: r.lng, price: r.price || "", details: r.details || "", description: r.description || "",
+    video: r.video || "", photos: (r.photos || []).filter(u => /^https:\/\//.test(u)), listed: r.created_at || "",
+    verified: !!r.verified, reel: r.reel || "", specs: r.specs || {}, priceValue: r.price_value ? Number(r.price_value) : null,
+    expiresAt: r.expires_at || null, status: r.status,
+    ownerName: direct ? (c.owner_name || "") : "", ownerPhone: direct ? (c.owner_phone || "") : ""
+  };
+};
+async function exactLocations(ids) {
+  const out = new Map();
+  if (!sb || !ids.length) return out;
+  try {
+    const { data } = await sb.rpc("exact_locations", { ids });
+    (data || []).forEach(r => out.set(r.id, [r.lat, r.lng]));
+  } catch (e) { /* older database: fall back to the map pin */ }
+  return out;
+}
+async function loadFromSupabase() {
+  const a = await listingsQuery(q => q.eq("status", "active"));
+  if (a.error) throw a.error;
+  const rows = (a.data || []).filter(r => CATS[r.category] && CATS[r.category].deals.includes(r.deal) && isFinite(r.lat) && isFinite(r.lng));
+  // Ask only for the phone numbers visitors are meant to see. The database rules
+  // (supabase/schema.sql) enforce the same thing, so other numbers never leave the server.
+  const directIds = rows.filter(isDirect).map(r => r.id);
+  let contactRows = [];
+  if (directIds.length) {
+    const b = await sb.from("listing_contacts").select("listing_id,owner_name,owner_phone").in("listing_id", directIds);
+    contactRows = b.data || [];
+  }
+  const contacts = new Map(contactRows.map(c => [c.listing_id, c]));
+  return rows.map(r => rowToListing(r, contacts.get(r.id)));
+}
+async function reloadListings() {
+  listings = await loadListings(true);
+  renderChips(); renderPins();
+}
+
+function initSupabase() {
+  if (!CONFIG.supabaseUrl || !CONFIG.supabaseKey || typeof window.supabase === "undefined") return;
+  sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey);
+  $("postBtn").hidden = false;
+  sb.auth.getSession().then(({ data }) => { session = data.session; return refreshAdmin(); }).then(() => { updateFab(); remindExpiring(); }).catch(() => {});
+  sb.auth.onAuthStateChange((event, s) => {
+    session = s;
+    // Opened from a "reset password" email: ask for the new password straight away.
+    if (event === "PASSWORD_RECOVERY") setTimeout(viewNewPassword, 0);
+    setTimeout(() => { refreshAdmin().then(updateFab).catch(() => {}); }, 0);
+  });
+}
+async function refreshAdmin() {
+  isAdmin = false;
+  if (!sb || !session) return;
+  const { data } = await sb.from("admins").select("user_id").eq("user_id", session.user.id).maybeSingle();
+  isAdmin = !!data;
+}
+let fabSeq = 0;
+function updateFab() {
+  const b = $("postBtn");
+  const seq = ++fabSeq;
+  b.textContent = session ? t("My account") : t("+ Post property");
+  if (session && isAdmin && sb) {
+    // Admin: show how many things are waiting (listings to review + new enquiries).
+    Promise.all([
+      sb.from("listings").select("id", { count: "exact", head: true }).eq("status", "pending"),
+      sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new")
+    ]).then(([a, e]) => {
+      const n = (a.count || 0) + (e.count || 0);
+      if (seq !== fabSeq || pickMode) return; // a newer update is on its way
+      b.querySelectorAll(".fab-count").forEach(x => x.remove());
+      if (n) { const d = el("span", "fab-count", String(n)); d.setAttribute("aria-label", t("{n} waiting", { n })); b.append(d); }
+    }).catch(() => {});
+  }
+}
+/* Owners: once per visit, a reminder when a listing is about to leave the map. */
+async function remindExpiring() {
+  if (!session || !sb) return;
+  try { if (sessionStorage.getItem("landsnlords.reminded")) return; sessionStorage.setItem("landsnlords.reminded", "1"); } catch (e) {}
+  const soon = new Date(Date.now() + 3 * DAY).toISOString();
+  const { data, error } = await sb.from("listings").select("id").eq("owner_id", session.user.id).eq("status", "active").lt("expires_at", soon);
+  if (!error && data && data.length) toast(t("{n} of your listings need confirming. Open My account > My listings.", { n: data.length }));
+}
+
+/* ---- sign in ---- */
+function friendlyAuthError(m) {
+  m = String(m || "");
+  if (/rate limit/i.test(m)) return t("Too many emails were sent. Please try again in an hour.");
+  if (/already registered|already exists/i.test(m)) return t("This email already has an account. Tap \"I already have an account\" and sign in.");
+  if (/invalid login/i.test(m)) return t("Wrong email or password.");
+  if (/email not confirmed/i.test(m)) return t("Please confirm your email first. Check your inbox (and spam folder) for the link.");
+  if (/failed to fetch|network|load failed/i.test(m)) return t("Could not reach the server. Check your internet connection and try again.");
+  return m || t("Something went wrong. Please try again.");
+}
+const validEmail = s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s).trim());
+
+function viewAuth(mode) {
+  const up = mode === "up";
+  const body = openPanel(up ? t("Create account") : t("Sign in"));
+  body.append(el("p", "msg soft", up ? t("Create an owner account to post your property. Posting is free.") : t("Sign in to post and manage your listings.")));
+  const email = inp("input", { type: "email", id: "authEmail", autocomplete: "email", inputMode: "email" });
+  const pass = inp("input", { type: "password", id: "authPass", autocomplete: up ? "new-password" : "current-password" });
+  const msg = el("p", "msg");
+  msg.setAttribute("role", "alert");
+  const go = btnEl(up ? t("Create account") : t("Sign in"), "btn wa", async () => {
+    say(msg, "", "");
+    if (!validEmail(email.value) || pass.value.length < 6) { say(msg, "err", t("Enter your email and a password of at least 6 characters.")); return; }
+    go.disabled = true; go.textContent = up ? t("Creating account...") : t("Signing in...");
+    const creds = { email: email.value.trim(), password: pass.value };
+    let res;
+    try { res = up ? await sb.auth.signUp(creds) : await sb.auth.signInWithPassword(creds); }
+    catch (e) { res = { error: { message: "network" } }; }
+    go.disabled = false; go.textContent = up ? t("Create account") : t("Sign in");
+    if (res.error) { say(msg, "err", friendlyAuthError(res.error.message)); return; }
+    if (!res.data.session) { say(msg, "ok", t("Check your email to confirm your account, then sign in.")); return; }
+    session = res.data.session; await refreshAdmin(); updateFab(); viewHome();
+  });
+  const form = el("form", "stack");
+  form.addEventListener("submit", e => { e.preventDefault(); go.click(); });
+  form.append(fieldOf(t("Email"), email), fieldOf(t("Password"), pass), msg, go);
+  body.append(form);
+  if (!up) body.append(btnEl(t("Forgot password?"), "btn quiet", () => viewForgot(email.value)));
+  body.append(btnEl(up ? t("I already have an account") : t("Create a new account"), "btn quiet", () => viewAuth(up ? "in" : "up")));
+  setTimeout(() => email.focus(), 50);
+}
+function viewForgot(prefill) {
+  const body = openPanel(t("Reset password"));
+  body.append(el("p", "msg soft", t("Enter the email you signed up with. We will send you a link to choose a new password.")));
+  const email = inp("input", { type: "email", autocomplete: "email", inputMode: "email", value: prefill || "" });
+  const msg = el("p", "msg");
+  msg.setAttribute("role", "alert");
+  const go = btnEl(t("Send reset link"), "btn wa", async () => {
+    if (!validEmail(email.value)) { say(msg, "err", t("Enter a valid email address.")); return; }
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    let res;
+    try { res = await sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: location.origin + location.pathname }); }
+    catch (e) { res = { error: { message: "network" } }; }
+    go.disabled = false;
+    if (res.error) { say(msg, "err", friendlyAuthError(res.error.message)); return; }
+    say(msg, "ok", t("If an account exists for this email, a reset link is on its way. Open it on this device."));
+  });
+  body.append(fieldOf(t("Email"), email), msg, go, btnEl(t("Back to sign in"), "btn quiet", () => viewAuth("in")));
+}
+function viewNewPassword() {
+  const body = openPanel(t("Choose a new password"));
+  const pass = inp("input", { type: "password", autocomplete: "new-password" });
+  const pass2 = inp("input", { type: "password", autocomplete: "new-password" });
+  const msg = el("p", "msg");
+  msg.setAttribute("role", "alert");
+  const go = btnEl(t("Save new password"), "btn wa", async () => {
+    if (pass.value.length < 6) { say(msg, "err", t("Use at least 6 characters.")); return; }
+    if (pass.value !== pass2.value) { say(msg, "err", t("The two passwords do not match.")); return; }
+    go.disabled = true;
+    let res;
+    try { res = await sb.auth.updateUser({ password: pass.value }); }
+    catch (e) { res = { error: { message: "network" } }; }
+    go.disabled = false;
+    if (res.error) { say(msg, "err", friendlyAuthError(res.error.message)); return; }
+    toast(t("Password changed.")); viewHome();
+  });
+  body.append(fieldOf(t("New password"), pass), fieldOf(t("Repeat new password"), pass2), msg, go);
+}
+
+/* ---- account home ---- */
+function viewHome() {
+  if (!session) { viewAuth("in"); return; }
+  const body = openPanel(t("My account"));
+  body.append(el("p", "msg soft", t("Signed in as {email}", { email: session.user.email })));
+  const due = el("p", "note"); due.hidden = true; body.append(due);
+  body.append(btnEl(t("Post a property"), "btn wa", startPost));
+  const mine = btnEl(t("My listings"), "btn", viewMine);
+  body.append(mine);
+  const soon = new Date(Date.now() + 3 * DAY).toISOString();
+  sb.from("listings").select("id").eq("owner_id", session.user.id).eq("status", "active").lt("expires_at", soon)
+    .then(({ data, error }) => { if (!error && data && data.length) { due.textContent = t("{n} of your listings need confirming: tap \"Still available\" in My listings, or they leave the map.", { n: data.length }); due.hidden = false; } });
+  if (isAdmin) {
+    const b = btnEl(t("Review listings"), "btn", () => viewAdmin("pending"));
+    const e = btnEl(t("Enquiries"), "btn", () => viewEnquiries("new"));
+    const d = btnEl(t("Dashboard"), "btn", () => viewDashboard(30));
+    body.append(b, e, d);
+    sb.from("listings").select("id", { count: "exact", head: true }).eq("status", "pending")
+      .then(({ count }) => { if (count) b.textContent = t("Review listings ({n} waiting)", { n: count }); });
+    sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new")
+      .then(({ count }) => { if (count) e.textContent = t("Enquiries ({n} new)", { n: count }); });
+  }
+  body.append(btnEl(t("Settings"), "btn quiet", viewSettings));
+  body.append(btnEl(t("Sign out"), "btn quiet", async () => {
+    await sb.auth.signOut(); session = null; isAdmin = false; updateFab(); closePanel(); toast(t("Signed out."));
+  }));
+}
+
+/* ---- photos and videos ---- */
+const MAX_PHOTOS = 4;
+/* Phone photos are often 4-10 MB. Resize to 1600 px JPEG before upload: faster for
+   owners on mobile data and for visitors. Falls back to the original file. */
+async function shrinkPhoto(file) {
+  try {
+    if (typeof createImageBitmap !== "function") return file;
+    const bmp = await createImageBitmap(file);
+    const s = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    if (s === 1 && file.size < 900 * 1024 && /jpeg|webp/.test(file.type)) return file;
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.82));
+    return blob && blob.size < file.size ? new File([blob], "photo.jpg", { type: "image/jpeg" }) : file;
+  } catch (e) { return file; }
+}
+function storageRef(url) {
+  const m = String(url || "").match(/\/object\/public\/(photos|videos)\/([^?#]+)/);
+  return m ? { bucket: m[1], path: decodeURIComponent(m[2]) } : null;
+}
+/* Delete uploaded photos or videos (best effort; used when they are replaced or the listing is deleted). */
+async function removeFiles(urls) {
+  if (!sb) return;
+  const byBucket = {};
+  (urls || []).map(storageRef).filter(Boolean).forEach(r => { (byBucket[r.bucket] = byBucket[r.bucket] || []).push(r.path); });
+  for (const b of Object.keys(byBucket)) { try { await sb.storage.from(b).remove(byBucket[b]); } catch (e) { /* best effort */ } }
+}
+const MAX_VIDEO_MB = 50, MAX_VIDEO_SECONDS = 90;
+const VIDEO_EXT = { "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/3gpp": "3gp", "video/x-m4v": "m4v" };
+function waVideoButton(label, l) {
+  return waButton(label, CONFIG.whatsappNumber, () => "Hi " + CONFIG.appName + ", here is the video tour for my listing" +
+    (l && l.id ? " " + l.id : "") + (l && l.title ? ": " + l.title + (l.area ? ", " + l.area : "") : "") + ". (Attach the video below.)");
+}
+function videoDuration(file) {
+  return new Promise(resolve => {
+    const v = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    const done = d => { URL.revokeObjectURL(url); resolve(d); };
+    const tm = setTimeout(() => done(null), 6000);
+    v.preload = "metadata"; v.muted = true;
+    v.onloadedmetadata = () => { clearTimeout(tm); done(isFinite(v.duration) ? v.duration : null); };
+    v.onerror = () => { clearTimeout(tm); done(null); };
+    v.src = url;
+  });
+}
+/* Upload with a progress callback (videos are large; owners should see it moving). */
+async function uploadWithProgress(bucket, path, file, onProgress) {
+  const { data } = await sb.auth.getSession();
+  const token = data && data.session ? data.session.access_token : "";
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", CONFIG.supabaseUrl.replace(/\/$/, "") + "/storage/v1/object/" + bucket + "/" + path);
+    x.setRequestHeader("Authorization", "Bearer " + token);
+    x.setRequestHeader("apikey", CONFIG.supabaseKey);
+    x.setRequestHeader("x-upsert", "false");
+    x.setRequestHeader("cache-control", "max-age=31536000");
+    x.setRequestHeader("Content-Type", file.type || "video/mp4");
+    x.upload.onprogress = e => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+    x.onload = () => {
+      if (x.status >= 200 && x.status < 300) resolve(CONFIG.supabaseUrl.replace(/\/$/, "") + "/storage/v1/object/public/" + bucket + "/" + path);
+      else {
+        let m = "Upload failed (" + x.status + ").";
+        try { const j = JSON.parse(x.responseText); if (j.message) m = j.message; } catch (e) {}
+        if (x.status === 413 || /size/i.test(m)) m = t("The video is too large. Please keep it under {mb} MB.", { mb: MAX_VIDEO_MB });
+        reject(new Error(m));
+      }
+    };
+    x.onerror = () => reject(new Error("network"));
+    x.send(file);
+  });
+}
+function thumb(src, onRemove) {
+  const w = el("div", "thumb");
+  const im = el("img"); im.src = src; im.alt = t("Photo");
+  if (src.startsWith("blob:")) im.addEventListener("load", () => URL.revokeObjectURL(src), { once: true });
+  const x = btnEl("×", "thumb-x", onRemove); x.setAttribute("aria-label", t("Remove photo"));
+  w.append(im, x);
+  return w;
+}
+
+/* ---- post or edit a property ---- */
+function showDraftMarker() {
+  if (!map || draft.lat == null) return;
+  const p = [draft.lat, draft.lng];
+  if (draftMarker) draftMarker.setLatLng(p);
+  else draftMarker = L.circleMarker(p, { radius: 9, color: "#fff", weight: 3, fillColor: "#ff7a00", fillOpacity: 1, interactive: false }).addTo(map);
+}
+function clearDraftMarker() { if (draftMarker) { draftMarker.remove(); draftMarker = null; } }
+function startPost() {
+  if (draft.id) { draft = newDraft(); clearDraftMarker(); }
+  viewPost();
+}
+async function editListing(uid) {
+  const body = openPanel(t("Edit listing"));
+  body.append(el("p", "msg soft", t("Loading...")));
+  const [a, b] = await Promise.all([
+    listingsQuery(q => q.eq("id", uid).single()),
+    sb.from("listing_contacts").select("owner_name,owner_phone").eq("listing_id", uid).maybeSingle()
+  ]);
+  if (a.error || !a.data) {
+    body.textContent = "";
+    body.append(el("p", "msg err", t("Could not open this listing. Please try again.")), btnEl(t("Back"), "btn quiet", viewMine));
+    return;
+  }
+  const r = a.data, c = b.data || {};
+  const exact = (await exactLocations([r.id])).get(r.id) || [r.lat, r.lng];
+  const sp = Object.assign({}, r.specs || {});
+  if (!r.specs && r.details) sp.extra = String(r.details).slice(0, 60);
+  draft = Object.assign(newDraft(), {
+    id: r.id, publicId: r.public_id, wasStatus: r.status,
+    category: r.category, deal: r.deal, title: r.title || "", area: r.area || "",
+    priceValue: r.price_value ? String(r.price_value) : "", specs: sp, description: r.description || "",
+    videoUrl: isUploadedVideo(r.video) ? r.video : "", youtube: isUploadedVideo(r.video) ? "" : (r.video || ""),
+    ownerName: c.owner_name || "", ownerPhone: c.owner_phone || "",
+    lat: exact[0], lng: exact[1], photos: (r.photos || []).slice()
+  });
+  clearDraftMarker(); showDraftMarker();
+  viewPost();
+}
+const optionsOf = (sel, obj, first) => {
+  sel.textContent = "";
+  if (first) sel.append(Object.assign(el("option", "", first), { value: "" }));
+  Object.entries(obj).forEach(([k, v]) => sel.append(Object.assign(el("option", "", t(v)), { value: k })));
+};
+/* The detail fields change with the property type and the deal. */
+function renderSpecFields(box) {
+  box.textContent = "";
+  const sp = draft.specs;
+  const select = (key, obj, label, first) => {
+    const s = inp("select", { id: "f_" + key });
+    optionsOf(s, obj, first || t("Choose"));
+    s.value = sp[key] != null ? String(sp[key]) : "";
+    s.addEventListener("change", () => { sp[key] = s.value === "" ? undefined : (isNaN(Number(s.value)) ? s.value : Number(s.value)); });
+    return fieldOf(label, s);
+  };
+  const number = (key, label, ph) => {
+    const n = inp("input", { id: "f_" + key, type: "text", inputMode: "decimal", value: sp[key] || "", placeholder: ph || "" });
+    n.addEventListener("input", () => { const v = num(n.value); sp[key] = v == null ? undefined : v; });
+    return fieldOf(label, n);
+  };
+  const two = (a, b) => { const r = el("div", "two"); r.append(a, b); return r; };
+  if (draft.category === "house") {
+    box.append(two(select("kind", HOUSE_KINDS, t("House type")), select("bhk", Object.fromEntries(BHKS.map(b => [b, b >= 5 ? "5+ BHK" : b + " BHK"])), t("Bedrooms (BHK)"))));
+    box.append(two(number("sqft", t("Built-up size (sq ft)"), "1050"), select("facing", FACING, t("Facing"))));
+    if (draft.deal !== "sale") box.append(select("furnishing", FURNISHING, t("Furnishing")));
+    if (draft.deal === "rent") box.append(select("tenants", TENANTS, t("Tenants preferred")));
+    if (draft.deal === "bnb") box.append(number("guests", t("Guests it sleeps"), "3"));
+  } else {
+    const unit = inp("select", { id: "f_size_unit" });
+    optionsOf(unit, { sqyd: "sq yd", acre: "acres" });
+    unit.value = sp.size_unit || "sqyd";
+    unit.addEventListener("change", () => { sp.size_unit = unit.value; });
+    sp.size_unit = unit.value;
+    box.append(select("kind", LAND_KINDS, t("Land type")));
+    box.append(two(number("size", t("Land size"), "200"), fieldOf(t("Unit"), unit)));
+    box.append(two(select("facing", FACING, t("Facing")), select("approval", APPROVAL, t("Approval"))));
+  }
+  const extra = inp("input", { id: "f_extra", maxLength: 60, value: sp.extra || "", placeholder: draft.category === "house" ? t("e.g. 2nd floor, lift, car parking") : t("e.g. 40 ft road, corner plot") });
+  extra.addEventListener("input", () => { sp.extra = extra.value || undefined; });
+  box.append(fieldOf(t("Other details (optional)"), extra));
+}
+async function saveListingRow(fields, editing) {
+  const run = f => editing
+    ? sb.from("listings").update(f).eq("id", draft.id).select("id")
+    : sb.from("listings").insert(Object.assign({ owner_id: session.user.id }, f)).select("id,public_id").single();
+  let res = await run(fields);
+  if (res.error && /price_value|specs|column/i.test(res.error.message || "")) {
+    // Database not updated yet (supabase/schema.sql): save without the new detail columns.
+    const f = Object.assign({}, fields); delete f.price_value; delete f.specs;
+    res = await run(f);
+  }
+  return res;
+}
+function viewPost() {
+  const editing = !!draft.id;
+  const body = openPanel(editing ? t("Edit listing {id}", { id: draft.publicId || "" }) : t("Post a property"));
+  body.append(el("p", "msg soft", editing
+    ? (draft.wasStatus === "active"
+      ? t("Saving sends your changes for approval. The listing is off the map until {app} approves it again.", { app: CONFIG.appName })
+      : t("Saving sends your changes for approval."))
+    : t("Posting is free. Your listing appears on the map after {app} approves it.", { app: CONFIG.appName })));
+  const bind = (key, tag, props) => {
+    const n = inp(tag, Object.assign({ id: "f_" + key, value: draft[key] || "" }, props));
+    n.addEventListener("input", () => { draft[key] = n.value; });
+    return n;
+  };
+  const cat = inp("select", { id: "f_category" });
+  Object.keys(CATS).forEach(k => cat.append(Object.assign(el("option", "", t(CATS[k].one)), { value: k })));
+  cat.value = draft.category;
+  const deal = inp("select", { id: "f_deal" });
+  const note = el("p", "msg soft");
+  const specBox = el("div", "stack");
+  // Price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh...).
+  const price = inp("input", { id: "f_price", type: "text", inputMode: "numeric", value: draft.priceValue || "" });
+  const priceUnit = inp("select", { id: "f_price_unit" });
+  optionsOf(priceUnit, { lump: "One-time lease amount", month: "Per month" });
+  const priceUnitField = fieldOf(t("Lease price is"), priceUnit);
+  const pricePreview = el("p", "msg soft");
+  const showPrice = () => {
+    const v = num(price.value);
+    pricePreview.textContent = v ? t("Shown as: {price}", { price: formatPrice(v, draft.deal, draft.specs.price_unit) }) : ({ rent: t("Monthly rent in rupees, e.g. 14000"), sale: t("Total price in rupees, e.g. 7800000 for 78 lakh"), lease: t("Amount in rupees"), bnb: t("Price per night in rupees, e.g. 2800") })[draft.deal];
+  };
+  price.addEventListener("input", () => { price.value = price.value.replace(/[^\d]/g, ""); draft.priceValue = price.value; showPrice(); });
+  priceUnit.addEventListener("change", () => { draft.specs.price_unit = priceUnit.value; showPrice(); });
+  const fillDeals = () => {
+    const deals = CATS[draft.category].deals;
+    if (!deals.includes(draft.deal)) draft.deal = deals[0];
+    deal.textContent = "";
+    deals.forEach(d => deal.append(Object.assign(el("option", "", d === "bnb" ? t("BnB stay (per night)") : t(DEALS[d].label)), { value: d })));
+    deal.value = draft.deal;
+    priceUnitField.hidden = draft.deal !== "lease";
+    if (draft.deal === "lease") { draft.specs.price_unit = draft.specs.price_unit || "lump"; priceUnit.value = draft.specs.price_unit; } else delete draft.specs.price_unit;
+    note.textContent = isDirect(draft)
+      ? t("Your name and phone number are shown on your listing, so people can call or WhatsApp you.")
+      : t("Your phone number is not shown on the listing. Enquiries come to {app} and we connect genuine buyers and guests with you.", { app: CONFIG.appName });
+    renderSpecFields(specBox);
+    showPrice();
+  };
+  cat.addEventListener("change", () => { draft.category = cat.value; draft.specs = {}; fillDeals(); });
+  deal.addEventListener("change", () => { draft.deal = deal.value; fillDeals(); });
+  fillDeals();
+
+  // Photos: kept ones (already uploaded) plus newly picked files, up to MAX_PHOTOS.
+  const photos = inp("input", { type: "file", id: "f_photos", accept: "image/*", multiple: true, className: "sr-only" });
+  const addPhotos = el("label", "btn small add-photos");
+  addPhotos.append(document.createTextNode(t("+ Add photos")), photos);
+  const photoBox = el("div", "thumbs editable");
+  const photoNote = el("p", "msg soft");
+  const renderPhotos = () => {
+    photoBox.textContent = "";
+    draft.photos.forEach((u, i) => photoBox.append(thumb(u, () => { draft.removed.push(u); draft.photos.splice(i, 1); renderPhotos(); })));
+    draft.files.forEach((f, i) => photoBox.append(thumb(URL.createObjectURL(f), () => { draft.files.splice(i, 1); renderPhotos(); })));
+    const n = draft.photos.length + draft.files.length;
+    photoBox.hidden = !n;
+    photoNote.textContent = n ? t("{n} of {max} photos. The first photo is the cover.", { n, max: MAX_PHOTOS }) : t("Add up to {max} photos. Large photos are resized automatically.", { max: MAX_PHOTOS });
+    photos.disabled = n >= MAX_PHOTOS;
+    addPhotos.classList.toggle("is-off", n >= MAX_PHOTOS);
+  };
+  photos.addEventListener("change", () => {
+    const room = MAX_PHOTOS - draft.photos.length - draft.files.length;
+    const picked = Array.from(photos.files).filter(f => /^image\//.test(f.type));
+    if (picked.length < photos.files.length) toast(t("Only photos can be added."));
+    else if (picked.length > room) toast(t("A listing can have up to {max} photos.", { max: MAX_PHOTOS }));
+    draft.files = draft.files.concat(picked.slice(0, Math.max(room, 0)));
+    photos.value = "";
+    renderPhotos();
+  });
+  renderPhotos();
+
+  // Video tour: one short video from the phone (if switched on), or a YouTube link.
+  const videoIn = inp("input", { type: "file", id: "f_video", accept: "video/*", className: "sr-only" });
+  const addVideo = el("label", "btn small add-photos");
+  const videoBox = el("div", "video-pick");
+  const videoNote = el("p", "msg soft");
+  const ytField = fieldOf(t("Or paste a YouTube link"), bind("youtube", "input", { type: "url", placeholder: "https://youtu.be/..." }));
+  const renderVideo = () => {
+    videoBox.textContent = "";
+    const src = draft.videoFile ? URL.createObjectURL(draft.videoFile) : draft.videoUrl;
+    if (src) {
+      const w = el("div", "thumb vthumb");
+      const v = el("video"); v.src = src; v.muted = true; v.playsInline = true; v.preload = "metadata"; v.controls = true;
+      const x = btnEl("×", "thumb-x", () => {
+        if (draft.videoUrl) draft.removed.push(draft.videoUrl);
+        draft.videoFile = null; draft.videoUrl = ""; renderVideo();
+      });
+      x.setAttribute("aria-label", t("Remove video"));
+      w.append(v, x); videoBox.append(w);
+    }
+    videoBox.hidden = !src;
+    addVideo.textContent = "";
+    addVideo.append(icon("video"), document.createTextNode(src ? t("Replace video") : t("Record or add a video")), videoIn);
+    ytField.hidden = !!src;
+    videoNote.textContent = src
+      ? (draft.videoFile ? t("{mb} MB. It uploads when you send the listing.", { mb: (draft.videoFile.size / 1048576).toFixed(1) }) : t("Your video tour."))
+      : t("Walk through the property in one take, up to 1½ minutes and {mb} MB. People see it before they visit, so you get fewer wasted visits.", { mb: MAX_VIDEO_MB });
+  };
+  videoIn.addEventListener("change", async () => {
+    const f = videoIn.files[0]; videoIn.value = "";
+    if (!f) return;
+    if (!/^video\//.test(f.type)) { toast(t("Please choose a video file.")); return; }
+    if (f.size > MAX_VIDEO_MB * 1048576) {
+      toast(t("This video is {size} MB. Please keep it under {mb} MB: record in HD (720p or 1080p) instead of 4K, or make it shorter.", { size: Math.round(f.size / 1048576), mb: MAX_VIDEO_MB }));
+      return;
+    }
+    const d = await videoDuration(f);
+    if (d && d > MAX_VIDEO_SECONDS + 5) { toast(t("This video is {s} seconds. Please keep it under 1½ minutes.", { s: Math.round(d) })); return; }
+    if (draft.videoUrl) draft.removed.push(draft.videoUrl);
+    draft.videoFile = f; draft.videoUrl = ""; draft.youtube = "";
+    const yt = $("f_youtube"); if (yt) yt.value = "";
+    renderVideo();
+    if (draft.nudged) { send.textContent = sendLabel; say(msg, "", ""); }
+  });
+  renderVideo();
+
+  const locText = el("p", "msg soft");
+  const showLoc = () => { locText.textContent = draft.lat == null ? t("Location not set yet. Use the buttons below.") : t("Location set ({lat}, {lng}).", { lat: draft.lat.toFixed(5), lng: draft.lng.toFixed(5) }); };
+  showLoc();
+  const here = btnEl(t("Use my current location"), "btn small", () => {
+    if (!navigator.geolocation) { toast(t("Location is not available on this device.")); return; }
+    navigator.geolocation.getCurrentPosition(pos => {
+      draft.lat = pos.coords.latitude; draft.lng = pos.coords.longitude; showLoc(); showDraftMarker();
+      if (map) map.setView([draft.lat, draft.lng], 17);
+    }, () => toast(t("Could not get your location. Allow location access, or pick the spot on the map.")), { enableHighAccuracy: true, timeout: 15000 });
+  });
+  const pick = btnEl(draft.lat == null ? t("Pick on map") : t("Change on map"), "btn small", () => {
+    closePanel();
+    if (map && draft.lat != null) map.setView([draft.lat, draft.lng], Math.max(map.getZoom(), 16));
+    $("notice").textContent = t("Zoom in and tap the exact spot of your property. Tap \"Cancel\" to go back.");
+    $("notice").hidden = false;
+    $("postBtn").textContent = t("Cancel");
+    pickMode = ll => {
+      pickMode = null; $("notice").hidden = true; updateFab();
+      draft.lat = ll.lat; draft.lng = ll.lng; showDraftMarker(); viewPost();
+    };
+  });
+
+  const msg = el("p", "msg");
+  msg.setAttribute("role", "alert");
+  const sendLabel = editing ? t("Save changes") : t("Send for approval");
+  const send = btnEl(sendLabel, "btn wa", async () => {
+    say(msg, "", "");
+    const fail = m => say(msg, "err", m);
+    const sp = draft.specs;
+    const pv = num(draft.priceValue);
+    if (!draft.title.trim()) return fail(t("Enter a title."));
+    if (!draft.area.trim()) return fail(t("Enter the area and city, for example Madhurawada, Visakhapatnam."));
+    if (!pv || pv < 100) return fail(t("Enter the price in rupees (numbers only)."));
+    if (!sp.kind) return fail(draft.category === "house" ? t("Choose the house type.") : t("Choose the land type."));
+    if (draft.category === "house" && !sp.bhk && sp.kind !== "portion") return fail(t("Choose the number of bedrooms (BHK)."));
+    if (draft.category === "land" && !sp.size) return fail(t("Enter the land size."));
+    if (draft.lat == null) return fail(t("Set the location of the property on the map."));
+    const ph = digits(draft.ownerPhone);
+    if (ph.length < 10 || ph.length > 13) return fail(t("Enter your 10-digit phone number."));
+    if (draft.youtube.trim() && !youtubeId(draft.youtube)) return fail(t("The video link must be a YouTube link."));
+    if (CONFIG.videoUploads && !editing && !draft.nudged && !draft.videoFile && !draft.videoUrl && !draft.youtube.trim()) {
+      draft.nudged = true;
+      say(msg, "soft", t("Tip: listings with a video tour get more serious enquiries and fewer wasted visits. Add one above, or tap again to post without a video."));
+      send.textContent = t("Post without video");
+      return;
+    }
+    if (!isDirect(draft) && [draft.title, draft.area, sp.extra, draft.description].some(v => findContacts(v).length))
+      return fail(t("Please remove phone numbers, emails and links from the listing text. Put your number only in \"Your phone\"."));
+    for (const f of draft.files) if (f.size > 25 * 1024 * 1024) return fail(t("One photo is very large (over 25 MB). Please choose a smaller one."));
+    send.disabled = true;
+    const uploaded = [];
+    let savedRow = false, posted = null;
+    try {
+      for (let i = 0; i < draft.files.length; i++) {
+        say(msg, "soft", t("Uploading photo {i} of {n}...", { i: i + 1, n: draft.files.length }));
+        const f = await shrinkPhoto(draft.files[i]);
+        if (f.size > 6 * 1024 * 1024) throw new Error(t("A photo is too large even after resizing. Please choose a smaller photo."));
+        const ext = ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic", "image/heif": "heif" })[f.type] || "jpg";
+        const path = session.user.id + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 8) + "." + ext;
+        const up = await sb.storage.from("photos").upload(path, f, { contentType: f.type || "image/jpeg", cacheControl: "31536000" });
+        if (up.error) throw up.error;
+        uploaded.push(sb.storage.from("photos").getPublicUrl(path).data.publicUrl);
+      }
+      let video = draft.videoUrl || (draft.youtube.trim() ? draft.youtube.trim() : "");
+      if (draft.videoFile) {
+        const f = draft.videoFile;
+        const path = session.user.id + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 8) + "." + (VIDEO_EXT[f.type] || "mp4");
+        say(msg, "soft", t("Uploading video... {p}%", { p: 0 }));
+        video = await uploadWithProgress("videos", path, f, p => say(msg, "soft", t("Uploading video... {p}%. Please keep this screen open.", { p: Math.round(p * 100) })));
+        uploaded.push(video);
+      }
+      say(msg, "soft", t("Saving..."));
+      const cleanSpecs = Object.fromEntries(Object.entries(sp).filter(([, v]) => v !== undefined && v !== ""));
+      const fields = {
+        category: draft.category, deal: draft.deal,
+        title: draft.title.trim(), area: draft.area.trim(), lat: draft.lat, lng: draft.lng,
+        price: formatPrice(pv, draft.deal, cleanSpecs.price_unit, true), price_value: pv, specs: cleanSpecs,
+        details: composeDetails(draft.category, draft.deal, cleanSpecs, true).slice(0, 140), description: draft.description.trim(),
+        video, photos: draft.photos.concat(uploaded.filter(u => !isUploadedVideo(u))).slice(0, MAX_PHOTOS), status: "pending"
+      };
+      const contact = { owner_name: draft.ownerName.trim(), owner_phone: draft.ownerPhone.trim() };
+      const res = await saveListingRow(fields, editing);
+      if (res.error) throw res.error;
+      if (editing) {
+        if (!res.data || !res.data.length) throw new Error(t("You can only edit your own listings."));
+        savedRow = true;
+        const cu = await sb.from("listing_contacts").update(contact).eq("listing_id", draft.id).select("listing_id");
+        if (cu.error) throw cu.error;
+        if (!cu.data || !cu.data.length) {
+          const ci = await sb.from("listing_contacts").insert(Object.assign({ listing_id: draft.id }, contact));
+          if (ci.error) throw ci.error;
+        }
+        removeFiles(draft.removed);
+        notifyListing(draft.id);
+      } else {
+        savedRow = true;
+        const con = await sb.from("listing_contacts").insert(Object.assign({ listing_id: res.data.id }, contact));
+        if (con.error) throw con.error;
+        notifyListing(res.data.id);
+        posted = { id: res.data.public_id, title: fields.title, area: fields.area };
+      }
+      draft = newDraft(); clearDraftMarker(); reloadListings(); viewDone(editing, posted);
+    } catch (e) {
+      if (!savedRow) removeFiles(uploaded);
+      send.disabled = false;
+      say(msg, "err", t("Could not save: {why}", { why: friendlyAuthError(e && e.message ? e.message : "") }));
+    }
+  });
+
+  const two = (a, b) => { const r = el("div", "two"); r.append(a, b); return r; };
+  body.append(
+    two(fieldOf(t("Property type"), cat), fieldOf(t("For"), deal)),
+    fieldOf(t("Title"), bind("title", "input", { maxLength: 80, placeholder: t("e.g. 2 BHK flat, east facing") })),
+    fieldOf(t("Area and city"), bind("area", "input", { maxLength: 60, placeholder: t("e.g. Madhurawada, Visakhapatnam") })),
+    two(fieldOf(t("Price (₹)"), price), priceUnitField), pricePreview,
+    el("span", "field-label", t("Details (used by search filters)")), specBox,
+    fieldOf(t("Description"), bind("description", "textarea", { maxLength: 600, placeholder: t("Anything a visitor should know") })),
+    el("span", "field-label", t("Video tour (recommended)")),
+    ...(CONFIG.videoUploads ? [videoBox, addVideo, videoNote, ytField] : [
+      el("p", "msg soft", t("Record a short walk-through on your phone (up to 1½ minutes) and send it to us on WhatsApp. We post it as a reel on our Instagram and add it to your listing.")),
+      waVideoButton(t("Send your video on WhatsApp"), { get title() { return draft.title; }, get area() { return draft.area; }, id: draft.publicId }),
+      ytField
+    ]),
+    el("span", "field-label", t("Photos")), photoBox, addPhotos, photoNote,
+    two(fieldOf(t("Your name"), bind("ownerName", "input", { maxLength: 60, autocomplete: "name" })), fieldOf(t("Your phone"), bind("ownerPhone", "input", { type: "tel", maxLength: 15, autocomplete: "tel", inputMode: "tel" }))),
+    note, el("span", "field-label", t("Location on the map")), locText
+  );
+  const r = el("div", "row"); r.append(here, pick); body.append(r, msg, send, btnEl(editing ? t("Cancel") : t("Back"), "btn quiet", editing ? viewMine : viewHome));
+}
+function viewDone(edited, posted) {
+  const body = openPanel(edited ? t("Changes sent") : t("Sent for approval"));
+  body.append(el("p", "msg ok", edited
+    ? t("Thank you. {app} will check your changes and the listing will be back on the map once approved.", { app: CONFIG.appName })
+    : t("Thank you. {app} will check your listing and it will appear on the map once approved.", { app: CONFIG.appName }) + (posted && posted.id ? " " + t("Your listing ID is {id}.", { id: posted.id }) : "")));
+  if (posted && !CONFIG.videoUploads) {
+    body.append(el("p", "msg soft", t("Now send us a short video tour of the property on WhatsApp. We will post it on our Instagram and add it to your listing.")));
+    body.append(waVideoButton(t("Send video on WhatsApp"), posted));
+  }
+  body.append(btnEl(t("Post another property"), posted && !CONFIG.videoUploads ? "btn" : "btn wa", startPost), btnEl(t("My listings"), "btn", viewMine));
+}
+
+/* ---- my listings ---- */
+function lifeText(r) {
+  if (r.status !== "active" || !r.expires_at) return "";
+  const left = Math.ceil((new Date(r.expires_at) - Date.now()) / DAY);
+  if (left <= 0) return t("Expired on {date}. It is hidden from the map until you confirm it is still available.", { date: dateFmt(r.expires_at) });
+  if (left === 1) return t("Leaves the map tomorrow unless you confirm it is still available.");
+  if (left <= 3) return t("Leaves the map in {n} days unless you confirm it is still available.", { n: left });
+  return t("Live until {date}.", { date: dateFmt(r.expires_at) });
+}
+function closeButton(r, after) {
+  let armed = false;
+  const label = t(CLOSE_LABEL[r.deal]);
+  const b = btnEl(label, "btn small", async () => {
+    if (!armed) { armed = true; b.textContent = t("Tap again: {action}", { action: label.toLowerCase() }); return; }
+    b.disabled = true;
+    const res = await sb.rpc("close_listing", { lid: r.id, reason: CLOSE_REASON[r.deal] });
+    if (res.error) { b.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+    toast(r.deal === "bnb" ? t("Listing stopped.") : t("Marked as {state}. Congratulations!", { state: t(CLOSED_TEXT[CLOSE_REASON[r.deal]]).toLowerCase() }));
+    reloadListings(); after();
+  });
+  return b;
+}
+function renewButton(r, after) {
+  const b = btnEl(t("Still available"), "btn small wa", async () => {
+    b.disabled = true;
+    const res = await sb.rpc("renew_listing", { lid: r.id });
+    if (res.error) { b.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+    toast(t("Thanks! It stays live until {date}.", { date: dateFmt(res.data) }));
+    reloadListings(); after();
+  });
+  return b;
+}
+function reopenButton(r, after) {
+  const b = btnEl(t("Available again"), "btn small wa", async () => {
+    b.disabled = true;
+    const res = await sb.rpc("reopen_listing", { lid: r.id });
+    if (res.error) { b.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+    toast(res.data ? t("Back on the map until {date}.", { date: dateFmt(res.data) }) : t("Back on the map."));
+    reloadListings(); after();
+  });
+  return b;
+}
+async function viewMine() {
+  const body = openPanel(t("My listings"));
+  const msg = el("p", "msg soft", t("Loading..."));
+  body.append(msg);
+  const [{ data, error }, statsRes] = await Promise.all([
+    listingsQuery(q => q.eq("owner_id", session.user.id).order("created_at", { ascending: false })),
+    sb.rpc("my_listing_stats").then(r => r, () => ({ data: null }))
+  ]);
+  if (error) { say(msg, "err", t("Could not load your listings.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
+  const stats = new Map(((statsRes && statsRes.data) || []).map(s => [s.public_id, s]));
+  msg.textContent = data.length ? "" : t("You have not posted anything yet.");
+  if (!data.length) body.append(btnEl(t("Post your first property"), "btn wa", startPost));
+  data.forEach(r => {
+    if (!CATS[r.category] || !DEALS[r.deal]) return;
+    const expired = r.status === "active" && r.expires_at && new Date(r.expires_at) <= Date.now();
+    const st = expired ? "expired" : r.status;
+    const card = el("div", "item");
+    const top = el("div", "row");
+    top.append(el("span", "pill " + st, r.status === "closed" && r.closed_reason ? t(CLOSED_TEXT[r.closed_reason]) : t(STATUS_TEXT[st] || st)), el("span", "pill", r.public_id || ""));
+    const cover = (r.photos || []).find(u => /^https:\/\//.test(u));
+    const head = el("div", "item-head");
+    if (cover) { const im = el("img", "item-cover"); im.src = cover; im.alt = ""; im.loading = "lazy"; head.append(im); }
+    const l = rowToListing(r);
+    const txt = el("div"); txt.append(el("h3", "", r.title), el("p", "", dealLabel(l) + " · " + r.area), el("p", "item-price", priceOf(l)));
+    head.append(txt);
+    card.append(top, head);
+    const s = stats.get(r.public_id);
+    if (s && r.status !== "pending") {
+      const sl = el("p", "stats-line");
+      sl.append(icon("eye"), document.createTextNode(t("{v} views · {c} contact taps · {s} shares", { v: s.views, c: s.contacts, s: s.shares })));
+      card.append(sl);
+    }
+    const life = lifeText(r);
+    const urgent = r.status === "active" && r.expires_at && new Date(r.expires_at) - Date.now() <= 3 * DAY;
+    if (life) card.append(el("p", urgent ? "note" : "msg soft", life));
+    if (r.status === "rejected" && r.review_note) card.append(el("p", "note", t("Reason: {why} Edit the listing to send it again.", { why: r.review_note })));
+    else if (r.status === "rejected") card.append(el("p", "note", t("Edit the listing to fix it and send it again.")));
+    const acts = el("div", "row");
+    if (r.status === "active" && r.expires_at && new Date(r.expires_at) - Date.now() < 5 * DAY) acts.append(renewButton(r, viewMine));
+    acts.append(btnEl(t("Edit"), "btn small", () => editListing(r.id)));
+    if (!CONFIG.videoUploads && !r.reel && (r.status === "pending" || r.status === "active")) {
+      const sv = waVideoButton(t("Send video"), { id: r.public_id, title: r.title, area: r.area });
+      sv.classList.add("small"); acts.append(sv);
+    }
+    if (r.status === "active" && !expired) acts.append(btnEl(t("View on map"), "btn small", () => { closePanel(); focusListing(r.public_id); }));
+    if (r.status === "active" || r.status === "pending") acts.append(closeButton(r, viewMine));
+    if (r.status === "closed") acts.append(reopenButton(r, viewMine));
+    let armed = false;
+    const del = btnEl(t("Delete"), "btn small danger", async () => {
+      if (!armed) { armed = true; del.textContent = t("Tap again to delete"); return; }
+      del.disabled = true;
+      const res = await sb.from("listings").delete().eq("id", r.id);
+      if (res.error) { del.disabled = false; toast(t("Could not delete. Try again.")); return; }
+      removeFiles((r.photos || []).concat(isUploadedVideo(r.video) ? [r.video] : []));
+      toast(t("Listing deleted.")); reloadListings(); viewMine();
+    });
+    acts.append(del);
+    card.append(acts); body.append(card);
+  });
+  body.append(btnEl(t("Back"), "btn quiet", viewHome));
+}
+
+/* ---- visitors: site visits and alerts (saved for the admin; visitors can't read them back) ---- */
+const me = () => store.get("me", { name: "", phone: "" });
+function contactFields() {
+  const m = me();
+  const name = inp("input", { maxLength: 80, autocomplete: "name", value: m.name || "" });
+  const phone = inp("input", { type: "tel", maxLength: 15, autocomplete: "tel", inputMode: "tel", value: m.phone || "" });
+  const r = el("div", "two"); r.append(fieldOf(t("Your name"), name), fieldOf(t("Your phone"), phone));
+  return { row: r, name, phone };
+}
+async function saveRequest(row) {
+  const id = (crypto.randomUUID && crypto.randomUUID()) || null;
+  const res = await sb.from("enquiries").insert(Object.assign({ id, source: "app", status: "new" }, row));
+  if (!res.error) { store.set("me", { name: row.name, phone: row.phone }); notifyAdmin("enquiry", id); }
+  return res;
+}
+function viewBookVisit(l) {
+  const body = openPanel(t("Book a site visit"));
+  body.append(el("p", "msg soft", t("{title} in {area} ({id}). Pick a day and time; {app} will call you to confirm and take you there.", { title: shownText(l, l.title), area: shownText(l, l.area), id: l.id, app: CONFIG.appName })));
+  let day = null, slot = null;
+  const days = el("div", "pills day-pick");
+  for (let i = 1; i <= 14; i++) {
+    const d = new Date(Date.now() + i * DAY); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    const iso = d.toISOString().slice(0, 10);
+    const b = btnEl(new Date(iso + "T12:00:00").toLocaleDateString(LOCALE, { weekday: "short", day: "numeric", month: "short" }), "pill-opt", () => {
+      day = iso; days.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    });
+    b.setAttribute("aria-pressed", "false"); days.append(b);
+  }
+  const slots = el("div", "pills");
+  [["Morning", t("Morning (9–12)")], ["Afternoon", t("Afternoon (12–4)")], ["Evening", t("Evening (4–7)")]].forEach(([k, label]) => {
+    const b = btnEl(label, "pill-opt", () => { slot = k; slots.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); });
+    b.setAttribute("aria-pressed", "false"); slots.append(b);
+  });
+  const who = contactFields();
+  const msg = el("p", "msg"); msg.setAttribute("role", "alert");
+  const go = btnEl(t("Request visit"), "btn wa", async () => {
+    if (!day) { say(msg, "err", t("Choose a day.")); return; }
+    if (!slot) { say(msg, "err", t("Choose a time.")); return; }
+    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
+    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    const res = await saveRequest({ kind: "visit", listing_id: l.id, visit_date: day, visit_slot: slot, name: who.name.value.trim(), phone: who.phone.value.trim(),
+      message: "Site visit: " + l.title + ", " + l.area + " (" + l.price + ")" });
+    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    body.textContent = "";
+    body.append(el("p", "msg ok", t("Visit requested for {day}, {slot}. We will call you to confirm.", { day: new Date(day + "T12:00:00").toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long" }), slot: t(slot) })));
+    body.append(btnEl(t("Done"), "btn", closePanel));
+  });
+  body.append(el("span", "field-label", t("Day")), days, el("span", "field-label", t("Time")), slots, who.row, msg, go);
+}
+function viewAlert() {
+  if (!sb) { toast(t("Alerts need the online database.")); return; }
+  const body = openPanel(t("Alert me"));
+  body.append(el("p", "msg soft", t("Tell us what you are looking for. When a matching property is listed, we will WhatsApp you.")));
+  const cat = inp("select"); Object.keys(CATS).forEach(k => cat.append(Object.assign(el("option", "", t(CATS[k].label)), { value: k })));
+  cat.value = category;
+  const deal = inp("select");
+  const fillDeals = () => {
+    deal.textContent = "";
+    deal.append(Object.assign(el("option", "", t("Any")), { value: "" }));
+    CATS[cat.value].deals.forEach(d => deal.append(Object.assign(el("option", "", t(DEALS[d].label)), { value: d })));
+    deal.value = dealFilter !== "all" && CATS[cat.value].deals.includes(dealFilter) ? dealFilter : "";
+    bhkField.hidden = cat.value !== "house";
+  };
+  const area = inp("input", { maxLength: 60, value: $("q").value.trim(), placeholder: t("e.g. Madhurawada or Bhogapuram") });
+  const budget = inp("input", { inputMode: "numeric", placeholder: t("Any") });
+  budget.addEventListener("input", () => { budget.value = budget.value.replace(/[^\d]/g, ""); });
+  const bhk = inp("select"); optionsOf(bhk, Object.fromEntries(BHKS.map(b => [b, b >= 5 ? "5+" : String(b)])), t("Any"));
+  const bhkField = fieldOf(t("Bedrooms (BHK), at least"), bhk);
+  cat.addEventListener("change", fillDeals);
+  const r1 = el("div", "two"); r1.append(fieldOf(t("Looking for"), cat), fieldOf(t("For"), deal));
+  const r2 = el("div", "two"); r2.append(fieldOf(t("Budget up to (₹)"), budget), bhkField);
+  fillDeals();
+  const who = contactFields();
+  const msg = el("p", "msg"); msg.setAttribute("role", "alert");
+  const go = btnEl(t("Save my alert"), "btn wa", async () => {
+    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
+    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    const criteria = { category: cat.value, deal: deal.value || null, area: area.value.trim() || null, max_price: num(budget.value), bhk: cat.value === "house" && bhk.value ? Number(bhk.value) : null };
+    const summary = [criteria.bhk ? criteria.bhk + "+ BHK" : "", CATS[cat.value].one.toLowerCase(), criteria.deal ? DEALS[criteria.deal].label.toLowerCase() : "", criteria.area ? "in " + criteria.area : "", criteria.max_price ? "up to " + inr(criteria.max_price) : ""].filter(Boolean).join(" ");
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    const res = await saveRequest({ kind: "alert", criteria, name: who.name.value.trim(), phone: who.phone.value.trim(), message: "Alert: " + summary });
+    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    body.textContent = "";
+    body.append(el("p", "msg ok", t("Saved. We will WhatsApp you when a matching property comes up.")), btnEl(t("Done"), "btn", closePanel));
+  });
+  body.append(r1, fieldOf(t("Area"), area), r2, who.row, msg, go);
+}

@@ -27,7 +27,19 @@
 --   * Adds an admin-only "verified" flag (shows a Verified badge once you
 --     have checked the documents).
 --   * Creates the "enquiries" table where the AI assistant saves buyers'
---     and guests' names and numbers for you to call back.
+--     and guests' names and numbers for you to call back. Visitors can also
+--     add two kinds directly from the app: site-visit bookings and
+--     "alert me" requests. Only admins can read them.
+--   * Keeps the map fresh: a live listing expires automatically (house for
+--     rent after 15 days; house for sale or lease after 30; land for sale or
+--     lease after 60; BnB stays never expire) unless the owner taps "Still
+--     available". Owners can mark a listing sold / rented, which takes it off
+--     the map, and put it back with "Available again".
+--   * Stores structured details (price as a number, BHK, size, facing...)
+--     so visitors can filter and sort.
+--   * Counts listing views, contact taps, searches and visits per day
+--     (numbers only, nothing about who the visitor is) for the owners'
+--     view counts and your dashboard.
 --
 -- If you change "directContact" in index.html, change is_public_contact()
 -- below to match.
@@ -75,9 +87,39 @@ alter table public.listings add column if not exists verified boolean not null d
 alter table public.listings add column if not exists notified_at timestamptz;
 -- Instagram reel (video tour) posted from your own account; only admins set it.
 alter table public.listings add column if not exists reel text check (char_length(reel) <= 300);
+-- Price as a number (rupees) for filtering and sorting; "price" keeps the display text.
+alter table public.listings add column if not exists price_value numeric(14, 0) check (price_value >= 0);
+-- Structured details: BHK, size, type, facing, furnishing, approval... (used by filters).
+alter table public.listings add column if not exists specs jsonb not null default '{}'::jsonb
+  check (pg_column_size(specs) < 4000);
+-- Freshness: when the listing went live or the owner last confirmed it, and when it expires.
+alter table public.listings add column if not exists confirmed_at timestamptz;
+alter table public.listings add column if not exists expires_at timestamptz;
+-- Sold / rented / leased / booked / withdrawn, when an owner or admin closes a listing.
+alter table public.listings add column if not exists closed_reason text
+  check (closed_reason in ('sold', 'rented', 'leased', 'booked', 'withdrawn'));
+alter table public.listings add column if not exists closed_at timestamptz;
+
+-- Allowed statuses (older databases may have a narrower rule; replace it).
+do $$
+declare c record;
+begin
+  for c in
+    select conname from pg_constraint
+    where conrelid = 'public.listings'::regclass and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%status%' and conname <> 'listings_status_valid'
+  loop
+    execute format('alter table public.listings drop constraint %I', c.conname);
+  end loop;
+  if not exists (select 1 from pg_constraint where conname = 'listings_status_valid') then
+    alter table public.listings add constraint listings_status_valid
+      check (status in ('pending', 'active', 'rejected', 'closed'));
+  end if;
+end $$;
 
 create index if not exists listings_status_idx on public.listings (status);
 create index if not exists listings_owner_idx on public.listings (owner_id);
+create index if not exists listings_expires_idx on public.listings (expires_at);
 
 create table if not exists public.listing_contacts (
   listing_id  uuid primary key references public.listings (id) on delete cascade,
@@ -97,8 +139,21 @@ returns boolean language sql stable security definer set search_path = public as
   select exists (
     select 1 from public.listings l
     where l.id = lid and l.status = 'active'
+      and (l.expires_at is null or l.expires_at > now())
       and l.deal in ('rent', 'lease')
   );
+$$;
+
+-- How long a listing stays live before the owner must confirm it is still available.
+-- null = never expires (BnB stays run continuously until the owner stops them).
+create or replace function public.listing_lifetime(p_category text, p_deal text)
+returns interval language sql immutable as $$
+  select case
+    when p_deal = 'bnb' then null
+    when p_category = 'house' and p_deal = 'rent' then interval '15 days'
+    when p_category = 'land' then interval '60 days'
+    else interval '30 days'
+  end;
 $$;
 
 create or replace function public.owns_listing(lid uuid)
@@ -116,6 +171,9 @@ create or replace function public.listings_guard()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare
   app_user boolean := auth.uid() is not null;
+  -- Set only inside renew_listing() and close_listing() below.
+  owner_action boolean := coalesce(current_setting('landsnlords.owner_action', true), '') = 'on';
+  renewing boolean := coalesce(current_setting('landsnlords.renew', true), '') = 'on';
   candidate text;
   ang double precision;
   dist double precision;
@@ -127,6 +185,7 @@ begin
       new.review_note := null;
       new.verified := false;
       new.reel := null;
+      new.closed_reason := null;
     end if;
     if app_user then new.notified_at := null; end if;
     if new.public_id is null or new.public_id = '' then
@@ -145,7 +204,7 @@ begin
     new.created_at := old.created_at;
     new.updated_at := now();
     if app_user then new.notified_at := old.notified_at; end if;
-    if app_user and not public.is_admin() then
+    if app_user and not public.is_admin() and not owner_action then
       -- An owner's edit goes back for review before it shows on the map again,
       -- and the documents need checking again before it is marked verified.
       new.status := 'pending';
@@ -181,6 +240,21 @@ begin
     new.lat := old.lat;
     new.lng := old.lng;
   end if;
+
+  -- Freshness. The clock (re)starts when a listing goes live and when the owner
+  -- confirms it is still available; it runs for listing_lifetime().
+  if new.status = 'active' then
+    if tg_op = 'INSERT' or old.status is distinct from 'active' or old.confirmed_at is null or renewing then
+      new.confirmed_at := now();
+    else
+      new.confirmed_at := old.confirmed_at;
+    end if;
+    new.expires_at := new.confirmed_at + public.listing_lifetime(new.category, new.deal);
+    new.closed_reason := null;
+    new.closed_at := null;
+  elsif new.status = 'closed' then
+    if tg_op = 'INSERT' or old.status is distinct from 'closed' then new.closed_at := now(); end if;
+  end if;
   return new;
 end;
 $$;
@@ -197,7 +271,8 @@ update public.listings set lat = lat where exact_lat is null;
 -- The app asks for columns by name; if you add a column, add it here too.
 revoke select on public.listings from anon, authenticated;
 grant select (id, public_id, owner_id, category, deal, title, area, lat, lng, price, details,
-              description, video, photos, status, review_note, verified, reel, created_at, updated_at)
+              description, video, photos, status, review_note, verified, reel, created_at, updated_at,
+              price_value, specs, confirmed_at, expires_at, closed_reason, closed_at)
   on public.listings to anon, authenticated;
 
 -- Real locations, for the listing's owner and for admins only.
@@ -210,6 +285,63 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke execute on function public.exact_locations(uuid[]) from public, anon;
 grant execute on function public.exact_locations(uuid[]) to authenticated;
+
+-- Owner (or admin) confirms a live listing is still available: restarts its clock.
+create or replace function public.renew_listing(lid uuid)
+returns timestamptz language plpgsql security definer set search_path = public as $$
+declare until timestamptz;
+begin
+  if not exists (select 1 from public.listings
+                 where id = lid and status = 'active' and (owner_id = auth.uid() or public.is_admin())) then
+    raise exception 'Only the owner can renew a live listing.';
+  end if;
+  perform set_config('landsnlords.owner_action', 'on', true);
+  perform set_config('landsnlords.renew', 'on', true);
+  update public.listings set updated_at = now() where id = lid returning expires_at into until;
+  perform set_config('landsnlords.owner_action', '', true);
+  perform set_config('landsnlords.renew', '', true);
+  return until;
+end;
+$$;
+
+-- Owner (or admin) marks a listing sold / rented / leased / booked / withdrawn.
+create or replace function public.close_listing(lid uuid, reason text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if reason not in ('sold', 'rented', 'leased', 'booked', 'withdrawn') then
+    raise exception 'Unknown reason.';
+  end if;
+  if not exists (select 1 from public.listings
+                 where id = lid and (owner_id = auth.uid() or public.is_admin())) then
+    raise exception 'Only the owner can close this listing.';
+  end if;
+  perform set_config('landsnlords.owner_action', 'on', true);
+  update public.listings set status = 'closed', closed_reason = reason where id = lid;
+  perform set_config('landsnlords.owner_action', '', true);
+end;
+$$;
+-- Owner (or admin) puts a sold / rented listing back on the map ("Available again").
+-- It was approved before, so it goes straight back live with a fresh clock.
+create or replace function public.reopen_listing(lid uuid)
+returns timestamptz language plpgsql security definer set search_path = public as $$
+declare until timestamptz;
+begin
+  if not exists (select 1 from public.listings
+                 where id = lid and status = 'closed' and (owner_id = auth.uid() or public.is_admin())) then
+    raise exception 'Only the owner can put this listing back.';
+  end if;
+  perform set_config('landsnlords.owner_action', 'on', true);
+  update public.listings set status = 'active' where id = lid returning expires_at into until;
+  perform set_config('landsnlords.owner_action', '', true);
+  return until;
+end;
+$$;
+revoke execute on function public.reopen_listing(uuid) from public, anon;
+grant execute on function public.reopen_listing(uuid) to authenticated;
+revoke execute on function public.renew_listing(uuid) from public, anon;
+revoke execute on function public.close_listing(uuid, text) from public, anon;
+grant execute on function public.renew_listing(uuid) to authenticated;
+grant execute on function public.close_listing(uuid, text) to authenticated;
 
 -- ---------- Row level security ----------
 alter table public.listings enable row level security;
@@ -230,7 +362,8 @@ end $$;
 
 -- listings
 create policy "listings: read live, own, or as admin" on public.listings
-  for select using (status = 'active' or owner_id = auth.uid() or public.is_admin());
+  for select using ((status = 'active' and (expires_at is null or expires_at > now()))
+                    or owner_id = auth.uid() or public.is_admin());
 create policy "listings: signed-in users add their own" on public.listings
   for insert to authenticated with check (owner_id = auth.uid());
 create policy "listings: owner or admin edits" on public.listings
@@ -318,6 +451,14 @@ create table if not exists public.enquiries (
   source         text not null default 'assistant',
   status         text not null default 'new' check (status in ('new', 'handled'))
 );
+-- enquiry = saved by the assistant; visit = site visit booked in the app; alert = "tell me when
+-- something like this comes up", with the visitor's wishes in criteria.
+alter table public.enquiries add column if not exists kind text not null default 'enquiry'
+  check (kind in ('enquiry', 'visit', 'alert'));
+alter table public.enquiries add column if not exists criteria jsonb check (pg_column_size(criteria) < 2000);
+alter table public.enquiries add column if not exists visit_date date;
+alter table public.enquiries add column if not exists visit_slot text check (char_length(visit_slot) <= 40);
+alter table public.enquiries add column if not exists notified_at timestamptz;
 create index if not exists enquiries_created_idx on public.enquiries (created_at desc);
 alter table public.enquiries enable row level security;
 do $$
@@ -327,7 +468,12 @@ begin
     execute format('drop policy %I on public.enquiries', p.policyname);
   end loop;
 end $$;
--- Only admins read and update enquiries. Only the assistant (server side) adds them.
+-- Only admins read and update enquiries. The assistant (server side) adds enquiries;
+-- visitors can add site-visit bookings and alerts from the app, but never read any back.
+create policy "enquiries: visitors book visits and set alerts" on public.enquiries
+  for insert to anon, authenticated
+  with check (kind in ('visit', 'alert') and status = 'new' and source = 'app' and notified_at is null
+              and (kind <> 'visit' or (visit_date between current_date and current_date + 60)));
 create policy "enquiries: admins read" on public.enquiries for select to authenticated using (public.is_admin());
 create policy "enquiries: admins update" on public.enquiries for update to authenticated using (public.is_admin()) with check (public.is_admin());
 create policy "enquiries: admins delete" on public.enquiries for delete to authenticated using (public.is_admin());
@@ -347,6 +493,76 @@ returns int language sql volatile security definer set search_path = public as $
   returning count;
 $$;
 revoke execute on function public.assistant_hit(text) from public, anon, authenticated;
+
+-- ---------- Counts for view numbers and your dashboard ----------
+-- One row per day, kind and listing/search word. Nothing about who the visitor is.
+create table if not exists public.daily_stats (
+  day   date not null default current_date,
+  kind  text not null,
+  key   text not null default '',
+  count int  not null default 0,
+  primary key (day, kind, key)
+);
+alter table public.daily_stats enable row level security;
+
+create or replace function public.track(p_kind text, p_key text default '')
+returns void language plpgsql volatile security definer set search_path = public as $$
+begin
+  if p_kind not in ('visit', 'view', 'contact', 'chat', 'search', 'share') then return; end if;
+  p_key := left(regexp_replace(lower(trim(coalesce(p_key, ''))), '[^a-z0-9 ._-]', '', 'g'), 60);
+  insert into public.daily_stats as s (day, kind, key, count) values (current_date, p_kind, p_key, 1)
+  on conflict (day, kind, key) do update set count = s.count + 1;
+end;
+$$;
+grant execute on function public.track(text, text) to anon, authenticated;
+
+-- Each owner sees the totals for their own listings (admins see all).
+create or replace function public.my_listing_stats()
+returns table (public_id text, views bigint, contacts bigint, shares bigint)
+language sql stable security definer set search_path = public as $$
+  select l.public_id,
+         coalesce(sum(s.count) filter (where s.kind = 'view'), 0),
+         coalesce(sum(s.count) filter (where s.kind = 'contact'), 0),
+         coalesce(sum(s.count) filter (where s.kind = 'share'), 0)
+  from public.listings l
+  left join public.daily_stats s on s.key = lower(l.public_id) and s.kind in ('view', 'contact', 'share')
+  where l.owner_id = auth.uid() or public.is_admin()
+  group by l.public_id;
+$$;
+revoke execute on function public.my_listing_stats() from public, anon;
+grant execute on function public.my_listing_stats() to authenticated;
+
+-- Admin dashboard: totals, busiest listings, top searches, listings and enquiries.
+create or replace function public.admin_stats(p_days int default 30)
+returns json language plpgsql stable security definer set search_path = public as $$
+declare since date := current_date - greatest(1, least(p_days, 365)) + 1;
+begin
+  if not public.is_admin() then raise exception 'Admins only.'; end if;
+  return json_build_object(
+    'totals', (select coalesce(json_object_agg(kind, n), '{}') from
+                (select kind, sum(count) n from public.daily_stats where day >= since group by kind) t),
+    'daily', (select coalesce(json_agg(json_build_object('day', day, 'visits', n) order by day), '[]') from
+                (select day, sum(count) n from public.daily_stats where kind = 'visit' and day >= since group by day) d),
+    'top_listings', (select coalesce(json_agg(x), '[]') from
+                (select l.public_id, l.title, l.area,
+                        coalesce(sum(s.count) filter (where s.kind = 'view'), 0) as views,
+                        coalesce(sum(s.count) filter (where s.kind = 'contact'), 0) as contacts
+                 from public.daily_stats s join public.listings l on lower(l.public_id) = s.key
+                 where s.day >= since and s.kind in ('view', 'contact')
+                 group by l.public_id, l.title, l.area order by 4 desc, 5 desc limit 10) x),
+    'top_searches', (select coalesce(json_agg(x), '[]') from
+                (select key, sum(count) as n from public.daily_stats
+                 where kind = 'search' and day >= since and key <> '' group by key order by 2 desc limit 10) x),
+    'listings', (select coalesce(json_object_agg(st, n), '{}') from
+                (select case when status = 'active' and expires_at <= now() then 'expired' else status end as st,
+                        count(*) as n from public.listings group by 1) x),
+    'enquiries', (select coalesce(json_object_agg(kind, n), '{}') from
+                (select kind, count(*) as n from public.enquiries where created_at::date >= since group by kind) x)
+  );
+end;
+$$;
+revoke execute on function public.admin_stats(int) from public, anon;
+grant execute on function public.admin_stats(int) to authenticated;
 
 -- ---------- Make yourself an admin (run once, with your own email) ----------
 -- insert into public.admins (user_id)

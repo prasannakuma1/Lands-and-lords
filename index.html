@@ -506,6 +506,8 @@ button.brand { border: 0; background: none; padding: 0; margin: 0; color: inheri
 @media (prefers-reduced-motion: reduce) { .typing span { animation: none; opacity: .6; } }
 .chat-quick { display: flex; gap: 6px; overflow-x: auto; padding: 0 14px 10px; scrollbar-width: none; }
 .chat-quick::-webkit-scrollbar { display: none; }
+.chat-human { display: flex; justify-content: center; padding: 0 14px 8px; }
+.chat-human .btn { width: 100%; justify-content: center; }
 .qr { flex: none; padding: 8px 12px; border-radius: 999px; border: 1px solid var(--harbour); background: #fff; color: var(--harbour); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .chat-form { display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: #fff; }
 .chat-form input { flex: 1; min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 999px; font: inherit; font-size: 16px; color: var(--ink); background: var(--sheet); }
@@ -836,6 +838,7 @@ table.compare td .btn { margin: 0 4px 4px 0; }
   </header>
   <div class="chat-log" id="chatLog" aria-live="polite"></div>
   <div class="chat-quick" id="chatQuick"></div>
+  <div class="chat-human" id="chatHuman" hidden></div>
   <form class="chat-form" id="chatForm" autocomplete="off">
     <input id="chatInput" type="text" maxlength="1000" placeholder="Type your question" aria-label="Your message" enterkeyhint="send">
     <button type="submit" id="chatSend" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z"/></svg></button>

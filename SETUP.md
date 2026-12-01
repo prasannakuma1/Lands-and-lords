@@ -148,6 +148,8 @@ If anything fails, take a screenshot and share it.
 
 **Owners answer reviews**: owners see **Reviews (n)** in My listings and can post a reply under each published review. For sale and BnB listings the app refuses replies containing phone numbers, emails or links, so owners stay private.
 
+**Talk to a person**: the chat has a **Talk to a person on WhatsApp** button. It opens WhatsApp to your business number with the listing and the visitor's questions already typed, so you can carry on from where the assistant stopped.
+
 **For visitors** (nothing for you to do): sale listings have an **EMI calculator**, every listing has **What's nearby** (schools, hospitals, bus stops, railway stations, beaches, from OpenStreetMap), and **Compare** puts up to 3 properties side by side.
 
 **Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.

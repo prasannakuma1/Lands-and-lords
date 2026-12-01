@@ -702,5 +702,6 @@ window.I18N.te = {
   "Railway stations": "రైల్వే స్టేషన్లు",
   "Station": "స్టేషన్",
   "Beaches": "బీచ్‌లు",
-  "Beach": "బీచ్"
+  "Beach": "బీచ్",
+  "Talk to a person on WhatsApp": "WhatsApp లో మనిషితో మాట్లాడండి"
 };

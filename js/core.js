@@ -60,6 +60,8 @@ const ICONS = {
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8M13.7 21a2 2 0 0 1-3.4 0"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
+  compare: '<path d="M7 4 3 8l4 4M3 8h13M17 12l4 4-4 4M21 16H8"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'
 };
 function icon(name) {
@@ -238,7 +240,10 @@ function availabilityBadge(l) {
   return until ? el("span", "badge busy", t("Occupied until {when}", { when: fmtDateTime(until) })) : el("span", "badge free", t("Available now"));
 }
 /* Available stays first; everything else keeps its order. */
-const availRank = l => (l.deal === "bnb" && occupiedUntil(l) ? 1 : 0);
+/* Lists: free before occupied (BnB), and featured (paid) listings first within each. */
+const isFeatured = l => !!(l && l.featuredUntil && new Date(l.featuredUntil) > Date.now());
+const featuredBadge = () => el("span", "badge feat", "★ " + t("Featured"));
+const availRank = l => (l.deal === "bnb" && occupiedUntil(l) ? 2 : 0) + (isFeatured(l) ? 0 : 1);
 const availableFirst = items => items.map((l, i) => [l, i]).sort((a, b) => availRank(a[0]) - availRank(b[0]) || a[1] - b[1]).map(x => x[0]);
 const monthStart = iso => iso.slice(0, 8) + "01";
 function shiftMonth(iso, n) { const d = atHour(monthStart(iso), 12); d.setMonth(d.getMonth() + n); return dayStr(d).slice(0, 8) + "01"; }
@@ -356,6 +361,7 @@ function applyStaticText() {
   $("seg").setAttribute("aria-label", t("Houses or lands"));
   $("chips").setAttribute("aria-label", t("Filter listings"));
   $("listBtn").setAttribute("aria-label", t("Show listings as a list")); $("listBtn").title = t("List");
+  $("compareBtn").setAttribute("aria-label", t("Compare listings")); $("compareBtn").title = t("Compare");
   $("layerBtn").setAttribute("aria-label", t("Switch between satellite and street map")); $("layerBtn").textContent = t("Map");
   $("zoomIn").setAttribute("aria-label", t("Zoom in")); $("zoomOut").setAttribute("aria-label", t("Zoom out"));
   $("locate").setAttribute("aria-label", t("Show my location"));
@@ -685,7 +691,7 @@ function afterFilter() {
 function pinIcon(l, on) {
   return L.divIcon({
     className: "pin-wrap",
-    html: '<div class="pin ' + l.deal + (on ? " on" : "") + (occupiedUntil(l) ? " busy" : "") + '"><b>' + DEALS[l.deal].letter + "</b></div>",
+    html: '<div class="pin ' + l.deal + (on ? " on" : "") + (occupiedUntil(l) ? " busy" : "") + (isFeatured(l) ? " feat" : "") + '"><b>' + DEALS[l.deal].letter + "</b></div>",
     iconSize: [30, 30], iconAnchor: [15, 36]
   });
 }
@@ -825,6 +831,7 @@ function openListing(id) {
   const head = el("div", "sheet-head");
   const hl = el("div");
   const badges = el("div", "badges");
+  if (isFeatured(l)) badges.append(featuredBadge());
   badges.append(el("span", "badge " + l.deal, dealLabel(l)), el("span", "badge", l.id));
   if (l.verified) badges.append(verifiedBadge());
   if (hasVideo(l)) badges.append(el("span", "badge vid", "▶ " + t("Video tour")));
@@ -881,6 +888,8 @@ function openListing(id) {
   if (det) money.append(el("p", "facts", shownText(l, det)));
   s.append(money);
   if (l.description) s.append(el("p", "desc", shownText(l, l.description)));
+  if (l.deal === "sale" && l.priceValue > 0) s.append(emiBox(l));
+  s.append(nearbySection(l));
   if (!l.sample && typeof sb !== "undefined" && sb) s.append(reviewsSection(l));
 
   const c = el("div", "contact");
@@ -968,12 +977,224 @@ function openListing(id) {
   const share = el("button", "btn quiet"); share.type = "button";
   share.append(icon("share"), document.createTextNode(t("Share")));
   share.addEventListener("click", () => viewShare(l));
-  btns.append(share);
+  btns.append(share, compareButton(l));
   c.append(btns);
   if (!showOwner && CONFIG.reraNumber) c.append(el("p", "rera", t("AP RERA registered agent · Reg. No. {no}", { no: CONFIG.reraNumber })));
   s.append(c);
   s.hidden = false;
 }
+/* ---- EMI calculator (sale listings) ---- */
+function emiOf(loan, ratePct, years) {
+  const r = ratePct / 1200, n = Math.round(years * 12);
+  if (!(loan > 0) || !n) return 0;
+  return r ? loan * r * Math.pow(1 + r, n) / (Math.pow(1 + r, n) - 1) : loan / n;
+}
+function emiBox(l) {
+  const price = l.priceValue;
+  const st = Object.assign({ down: 20, rate: 8.5, years: 20 }, store.get("emi", {}));
+  const d = el("details", "emi");
+  const sum = el("summary");
+  const out = el("div", "emi-out");
+  const calc = () => {
+    const loan = price * (1 - st.down / 100);
+    const emi = emiOf(loan, st.rate, st.years);
+    sum.textContent = "";
+    sum.append(el("span", "", t("EMI calculator")), el("strong", "", t("about {amt} / month", { amt: inr(emi) })));
+    out.textContent = "";
+    const row = (a, b, strong) => { const r = el("div", "row spread"); r.append(el("span", "", a), el(strong ? "strong" : "span", "", b)); out.append(r); };
+    row(t("Down payment"), inr(price - loan));
+    row(t("Loan amount"), inr(loan));
+    row(t("Monthly EMI"), inr(emi), true);
+    row(t("Total interest"), inr(Math.max(0, emi * Math.round(st.years * 12) - loan)));
+  };
+  const field = (label, key, min, max, step) => {
+    const i = inp("input", { type: "number", min, max, step, value: st[key], inputMode: "decimal" });
+    i.addEventListener("input", () => { const v = parseFloat(i.value); if (isFinite(v) && v >= min && v <= max) { st[key] = v; store.set("emi", st); calc(); } });
+    return fieldOf(label, i);
+  };
+  const grid = el("div", "emi-grid");
+  grid.append(field(t("Down payment (%)"), "down", 0, 90, 5), field(t("Interest (% a year)"), "rate", 1, 20, 0.1), field(t("Years"), "years", 1, 30, 1));
+  d.append(sum, grid, out, el("p", "msg soft", t("A rough guide only. The bank decides the final rate and loan amount.")));
+  calc();
+  return d;
+}
+
+/* ---- What's nearby (OpenStreetMap, loaded when opened) ---- */
+const NEARBY = [
+  { icon: "🏫", label: "Schools & colleges", one: "School", r: 2000, q: ['nwr["amenity"~"^(school|college|university)$"]'], test: g => /^(school|college|university)$/.test(g.amenity || "") },
+  { icon: "🏥", label: "Hospitals & clinics", one: "Hospital", r: 3000, q: ['nwr["amenity"~"^(hospital|clinic)$"]'], test: g => /^(hospital|clinic)$/.test(g.amenity || "") },
+  { icon: "🛒", label: "Supermarkets & markets", one: "Market", r: 2000, q: ['nwr["shop"~"^(supermarket|mall)$"]', 'nwr["amenity"="marketplace"]'], test: g => /^(supermarket|mall)$/.test(g.shop || "") || g.amenity === "marketplace" },
+  { icon: "🚌", label: "Bus stops", one: "Bus stop", r: 1000, q: ['node["highway"="bus_stop"]'], test: g => g.highway === "bus_stop" },
+  { icon: "🚆", label: "Railway stations", one: "Station", r: 6000, q: ['nwr["railway"~"^(station|halt)$"]'], test: g => /^(station|halt)$/.test(g.railway || "") },
+  { icon: "🏖️", label: "Beaches", one: "Beach", r: 6000, q: ['nwr["natural"="beach"]'], test: g => g.natural === "beach" }
+];
+const nearbyCache = new Map();
+async function fetchNearby(l) {
+  if (nearbyCache.has(l.id)) return nearbyCache.get(l.id);
+  const at = Number(l.lat).toFixed(5) + "," + Number(l.lng).toFixed(5);
+  const q = "[out:json][timeout:20];(" + NEARBY.map(c => c.q.map(x => x + "(around:" + c.r + "," + at + ");").join("")).join("") + ");out center tags 500;";
+  const res = await fetch("https://overpass-api.de/api/interpreter", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "data=" + encodeURIComponent(q) });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const data = await res.json();
+  const groups = NEARBY.map(c => ({ c, items: [] }));
+  (data.elements || []).forEach(e => {
+    const g = e.tags || {}, p = e.center || e;
+    if (!isFinite(p.lat) || !isFinite(p.lon)) return;
+    const grp = groups.find(x => x.c.test(g));
+    if (!grp) return;
+    const d = km([l.lat, l.lng], [p.lat, p.lon]);
+    if (d * 1000 > grp.c.r) return;
+    grp.items.push({ name: g["name:" + LANG] || g.name || g["name:en"] || "", d });
+  });
+  groups.forEach(x => x.items.sort((a, b) => a.d - b.d));
+  nearbyCache.set(l.id, groups);
+  return groups;
+}
+const distText = d => d < 1 ? t("{n} m", { n: Math.max(50, Math.round(d * 20) * 50) }) : t("{n} km", { n: d.toFixed(1) });
+function nearbySection(l) {
+  const d = el("details", "nearby");
+  const sum = el("summary");
+  sum.append(el("span", "", t("What's nearby")), el("span", "msg soft", t("Schools, hospitals, bus stops, beach")));
+  const box = el("div", "stack");
+  d.append(sum, box);
+  let loaded = false;
+  const load = async () => {
+    box.textContent = "";
+    box.append(el("p", "msg soft", t("Loading...")));
+    try {
+      const groups = await fetchNearby(l);
+      box.textContent = "";
+      groups.forEach(({ c, items }) => {
+        const row = el("div", "near-row");
+        row.append(el("span", "near-ico", c.icon));
+        const tx = el("div");
+        tx.append(el("strong", "", t(c.label)));
+        if (items.length) {
+          const first = items[0];
+          tx.append(el("span", "", t("Nearest: {name}, {dist}", { name: first.name || t(c.one), dist: distText(first.d) })));
+          row.append(tx, el("span", "near-n", t("{n} within {dist}", { n: items.length, dist: distText(c.r / 1000) })));
+        } else {
+          tx.append(el("span", "msg soft", t("None within {dist}", { dist: distText(c.r / 1000) })));
+          row.append(tx);
+        }
+        box.append(row);
+      });
+      box.append(el("p", "msg soft", (isDirect(l) ? t("Straight-line distances from the property.") : t("Straight-line distances from the approximate location.")) + " " + t("Map data © OpenStreetMap contributors.")));
+    } catch (e) {
+      loaded = false;
+      box.textContent = "";
+      box.append(el("p", "msg err", t("Could not load nearby places.")), btnEl(t("Try again"), "btn small", load));
+    }
+  };
+  d.addEventListener("toggle", () => { if (d.open && !loaded) { loaded = true; load(); } });
+  return d;
+}
+
+/* ---- Compare up to 3 listings ---- */
+let compare = (store.get("compare", []) || []).slice(0, 3);
+function updateCompareBtn() {
+  const b = $("compareBtn");
+  if (!b) return;
+  const n = compare.filter(id => listings.some(l => l.id === id)).length;
+  b.hidden = !n;
+  $("compareCount").textContent = String(n);
+}
+function toggleCompare(id) {
+  if (compare.includes(id)) compare = compare.filter(x => x !== id);
+  else {
+    compare = compare.filter(x => listings.some(l => l.id === x));
+    if (compare.length >= 3) { toast(t("You can compare up to 3. Remove one first.")); return false; }
+    compare.push(id);
+  }
+  store.set("compare", compare); updateCompareBtn();
+  return true;
+}
+function compareButton(l) {
+  const b = el("button", "btn quiet"); b.type = "button";
+  const paint = () => {
+    const on = compare.includes(l.id);
+    b.textContent = ""; b.append(icon("compare"), document.createTextNode(on ? t("Added to compare") : t("Compare")));
+    b.setAttribute("aria-pressed", String(on));
+  };
+  b.addEventListener("click", () => {
+    if (!toggleCompare(l.id)) return;
+    paint();
+    if (compare.includes(l.id)) toast(compare.length > 1 ? t("Added. Tap the compare button on the map to see {n} side by side.", { n: compare.length }) : t("Added. Open one or two more listings and tap Compare."));
+  });
+  paint();
+  return b;
+}
+function perUnitPrice(l) {
+  const sp = l.specs || {};
+  if (l.deal !== "sale" || !(l.priceValue > 0)) return "";
+  if (l.category === "house" && sp.sqft > 0) return t("{amt} / sq ft", { amt: inr(l.priceValue / sp.sqft) });
+  if (l.category === "land" && sp.size > 0) return sp.size_unit === "acre" ? t("{amt} / acre", { amt: shortInr(l.priceValue / sp.size, t) }) : t("{amt} / sq yd", { amt: inr(l.priceValue / sp.size) });
+  return "";
+}
+function viewCompare() {
+  const items = compare.map(id => listings.find(l => l.id === id)).filter(Boolean);
+  const body = openPanel(t("Compare") + " (" + items.length + ")");
+  if (!items.length) { body.append(el("p", "msg soft", t("Open a listing and tap Compare to add it here."))); return; }
+  const wrap = el("div", "compare-wrap");
+  const tbl = el("table", "compare");
+  const head = el("tr");
+  head.append(el("th"));
+  items.forEach(l => {
+    const th = el("th");
+    const cover = el("div", "cmp-cover lcard-cover " + l.deal);
+    if (l.photos && l.photos[0]) { const im = el("img"); im.src = l.photos[0]; im.alt = ""; im.loading = "lazy"; cover.append(im); }
+    else cover.append(el("span", "", DEALS[l.deal].letter));
+    th.append(cover, el("strong", "", shownText(l, l.title)), el("span", "cmp-id", l.id));
+    head.append(th);
+  });
+  tbl.append(head);
+  const sp = l => l.specs || {};
+  const sizeOf = l => l.category === "house"
+    ? (sp(l).sqft ? Number(sp(l).sqft).toLocaleString("en-IN") + " " + t("sq ft") : "")
+    : (sp(l).size ? (sp(l).size_unit === "acre" ? trimNum(sp(l).size) + " " + t("acres") : Number(sp(l).size).toLocaleString("en-IN") + " " + t("sq yd")) : "");
+  const sameDeal = items.every(l => l.deal === items[0].deal) && items.length > 1;
+  const cheapest = sameDeal && items.every(l => l.priceValue > 0) ? Math.min(...items.map(l => l.priceValue)) : null;
+  const rows = [
+    [t("Type"), l => dealLabel(l)],
+    [t("Price"), l => priceOf(l), l => cheapest !== null && l.priceValue === cheapest],
+    [t("Price per unit"), perUnitPrice],
+    [t("Area"), l => shownText(l, l.area)],
+    [t("Property type"), l => l.category === "house" ? (HOUSE_KINDS[sp(l).kind] ? t(HOUSE_KINDS[sp(l).kind]) : "") : (LAND_KINDS[sp(l).kind] ? t(LAND_KINDS[sp(l).kind]) : "")],
+    [t("Bedrooms"), l => l.category === "house" && sp(l).bhk ? (sp(l).bhk >= 5 ? "5+" : sp(l).bhk) + " BHK" : ""],
+    [t("Size"), sizeOf],
+    [t("Facing"), l => FACING[sp(l).facing] ? t(FACING[sp(l).facing]) : ""],
+    [t("Furnishing"), l => FURNISHING[sp(l).furnishing] ? t(FURNISHING[sp(l).furnishing]) : ""],
+    [t("Approval"), l => APPROVAL[sp(l).approval] && sp(l).approval !== "unsure" ? t(APPROVAL[sp(l).approval]) : ""],
+    [t("Sleeps"), l => l.deal === "bnb" && sp(l).guests ? String(sp(l).guests) : ""],
+    [t("Availability"), l => l.deal === "bnb" ? (occupiedUntil(l) ? t("Occupied until {when}", { when: fmtDateTime(occupiedUntil(l)) }) : t("Available now")) : ""],
+    [t("Rating"), l => ratingOf(l) ? "★ " + ratingOf(l).avg.toFixed(1) + " (" + ratingOf(l).n + ")" : ""],
+    [t("Video tour"), l => hasVideo(l) ? "✓" : ""],
+    [t("Verified"), l => l.verified ? "✓" : ""],
+    [t("Listed"), l => l.listed ? dateFmt(l.listed) : ""]
+  ];
+  rows.forEach(([label, fn, best]) => {
+    const vals = items.map(fn);
+    if (vals.every(v => !v)) return;
+    const tr = el("tr");
+    tr.append(el("th", "", label));
+    items.forEach((l, i) => { const td = el("td", best && best(l) ? "best" : "", vals[i] || "—"); tr.append(td); });
+    tbl.append(tr);
+  });
+  const acts = el("tr");
+  acts.append(el("th"));
+  items.forEach(l => {
+    const td = el("td");
+    td.append(btnEl(t("Open"), "btn small", () => { closePanel(); focusListing(l.id); }), btnEl(t("Remove"), "btn small quiet", () => { toggleCompare(l.id); viewCompare(); }));
+    acts.append(td);
+  });
+  tbl.append(acts);
+  wrap.append(tbl);
+  body.append(wrap);
+  if (cheapest !== null) body.append(el("p", "msg soft", t("Lowest price is highlighted.")));
+  if (items.length < 3) body.append(el("p", "msg soft", t("Open another listing and tap Compare to add it (up to 3).")));
+  body.append(btnEl(t("Clear all"), "btn quiet", () => { compare = []; store.set("compare", compare); updateCompareBtn(); closePanel(); }));
+}
+
 function closeSheet() {
   if (selectedId === null) return;
   setSelected(null);
@@ -1099,6 +1320,7 @@ function listCard(l) {
   else cover.append(el("span", "", DEALS[l.deal].letter));
   const txt = el("div", "lcard-text");
   const tags = el("div", "lcard-tags");
+  if (isFeatured(l)) { tags.append(featuredBadge()); card.classList.add("feat"); }
   tags.append(el("span", "badge " + l.deal, (l.category === "land" ? t("Land") + " · " : "") + t(DEALS[l.deal].label)));
   if (l.verified) tags.append(verifiedBadge());
   if (hasVideo(l)) tags.append(el("span", "badge vid", "▶ " + t("Video")));
@@ -1244,6 +1466,15 @@ function viewSettings() {
   if (!isStandalone()) {
     const ib = btnEl(t("Install app on this phone"), "btn wa", installApp);
     body.append(el("span", "field-label", t("App")), ib);
+  }
+  if (typeof pushSupported === "function" && pushSupported() && chatReady() && typeof sb !== "undefined" && sb) {
+    body.append(el("span", "field-label", t("Notifications")));
+    if (store.get("pushOn", false)) {
+      body.append(el("p", "msg soft", t("This phone gets a notification when a property matching your alerts is listed.")));
+      body.append(btnEl(t("Add another alert"), "btn", () => viewAlert()), btnEl(t("Turn off notifications"), "btn quiet", async () => { await pushUnsubscribe(); toast(t("Notifications turned off.")); viewSettings(); }));
+    } else body.append(btnEl(t("Get notified about new properties"), "btn", () => viewAlert()));
+  } else if (typeof isIOS === "function" && isIOS() && !isStandalone()) {
+    body.append(el("span", "field-label", t("Notifications")), el("p", "msg soft", t("On iPhone, install the app first to get notifications.")));
   }
   body.append(btnEl(t("Clear filters"), "btn quiet", () => { filters = emptyFilters(); store.set("filters", filters); refreshAll(); toast(t("Filters cleared.")); }));
   body.append(btnEl(t("About {app}", { app: CONFIG.appName }), "btn quiet", viewAbout));

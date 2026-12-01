@@ -34,6 +34,11 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - About page with how it works and a plain-language privacy note
 - Installable on iPhone and Android (Add to Home screen), works offline for pages already seen, with home-screen shortcuts and a link-preview image for WhatsApp shares
 - Star ratings and reviews on every listing, checked by the admin before they appear, with admin replies and a "Top rated" sort
+- Owners can reply to reviews (no contact details allowed on sale and BnB listings)
+- EMI calculator on sale listings; "What's nearby" (schools, hospitals, bus stops, stations, beaches) from OpenStreetMap
+- Compare up to 3 listings side by side (price per sq ft / sq yd, size, facing, rating and more)
+- Featured (paid) listings: shown first with a gold badge, set by the admin for 30 days
+- Phone notifications for "Alert me" (Web Push), sent when the admin approves a matching listing
 
 **Owners**
 - Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)

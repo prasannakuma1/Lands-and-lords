@@ -10,6 +10,8 @@
 //   ALERT_EMAIL         optional, where alerts go (with Resend's free test sender this must be
 //                       the email address you signed up to Resend with)
 //   APP_URL             optional, your app's address, linked from alert emails
+// Phone notifications need no setup: the function makes its own signing key the first time
+// and keeps it in the app_keys table (readable only with the server's secret key).
 // Supabase provides SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY itself.
 // If your project only has the new publishable/secret keys, also set PUBLIC_KEY and
 // SECRET_KEY to those values.
@@ -194,11 +196,12 @@ function makeTools(near?: [number, number]) {
         out.location = "approximate area only; the exact spot is shared on a site visit";
       }
       // Approved reviews only (the reviewer's phone number is never readable).
-      const { data: rv } = await publicDb.from("reviews").select("rating,comment,created_at").eq("listing_id", r.id).eq("status", "approved")
+      const { data: rv } = await publicDb.from("reviews").select("rating,comment,owner_reply,created_at").eq("listing_id", r.id).eq("status", "approved")
         .order("created_at", { ascending: false }).limit(20);
       if (rv && rv.length) {
         out.reviews = { average: Math.round(rv.reduce((n: number, x: Row) => n + x.rating, 0) / rv.length * 10) / 10, count: rv.length,
-          latest: rv.slice(0, 3).map((x: Row) => x.rating + "★ " + String(x.comment || "").slice(0, 160)) };
+          latest: rv.slice(0, 3).map((x: Row) => x.rating + "★ " + String(x.comment || "").slice(0, 160)
+            + (x.owner_reply ? " (owner replied: " + String(x.owner_reply).slice(0, 120) + ")" : "")) };
       } else out.reviews = "no reviews yet";
       if (r.deal === "bnb") {
         out.availability = availability((await bnbBlocks([r.id])).get(r.id));
@@ -275,6 +278,133 @@ const Body = z.object({
   lang: z.enum(["en", "te", "hi"]).optional(),
 });
 
+/* ---------- Phone notifications (Web Push, RFC 8291 + VAPID) ---------- */
+const te = new TextEncoder();
+const b64u = (buf: ArrayBuffer | Uint8Array) =>
+  btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64u = (s: string) =>
+  Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+const join = (...parts: Uint8Array[]) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let i = 0;
+  for (const p of parts) { out.set(p, i); i += p.length; }
+  return out;
+};
+async function hmac(key: Uint8Array, data: Uint8Array) {
+  const k = await crypto.subtle.importKey("raw", key as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, data as BufferSource));
+}
+
+type Vapid = { publicKey: string; privateJwk: JsonWebKey };
+let vapidCache: Vapid | null = null;
+async function vapidKeys(): Promise<Vapid> {
+  if (vapidCache) return vapidCache;
+  const read = async () => (await serverDb.from("app_keys").select("value").eq("name", "vapid").maybeSingle()).data;
+  const have = await read();
+  if (have) return (vapidCache = JSON.parse(have.value));
+  const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+  const v: Vapid = {
+    publicKey: b64u(await crypto.subtle.exportKey("raw", kp.publicKey)),
+    privateJwk: await crypto.subtle.exportKey("jwk", kp.privateKey),
+  };
+  const ins = await serverDb.from("app_keys").insert({ name: "vapid", value: JSON.stringify(v) });
+  if (ins.error) { const again = await read(); if (again) return (vapidCache = JSON.parse(again.value)); throw ins.error; }
+  return (vapidCache = v);
+}
+async function vapidHeader(endpoint: string) {
+  const v = await vapidKeys();
+  const key = await crypto.subtle.importKey("jwk", v.privateJwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const part = (o: unknown) => b64u(te.encode(JSON.stringify(o)));
+  const unsigned = part({ typ: "JWT", alg: "ES256" }) + "." + part({
+    aud: new URL(endpoint).origin,
+    exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    sub: /^https:\/\//.test(APP_URL) ? APP_URL : "mailto:alerts@example.com",
+  });
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, te.encode(unsigned));
+  return `vapid t=${unsigned}.${b64u(sig)}, k=${v.publicKey}`;
+}
+/* Encrypt a message for one phone (aes128gcm, RFC 8291). */
+async function encryptPush(p256dh: string, authSecret: string, text: string) {
+  const uaPub = unb64u(p256dh), auth = unb64u(authSecret);
+  const mine = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]) as CryptoKeyPair;
+  const myPub = new Uint8Array(await crypto.subtle.exportKey("raw", mine.publicKey));
+  const theirs = await crypto.subtle.importKey("raw", uaPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: theirs }, mine.privateKey, 256));
+  const ikm = await hmac(await hmac(auth, shared), join(te.encode("WebPush: info\0"), uaPub, myPub, new Uint8Array([1])));
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const prk = await hmac(salt, ikm);
+  const cek = (await hmac(prk, join(te.encode("Content-Encoding: aes128gcm\0"), new Uint8Array([1])))).slice(0, 16);
+  const nonce = (await hmac(prk, join(te.encode("Content-Encoding: nonce\0"), new Uint8Array([1])))).slice(0, 12);
+  const aes = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]);
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aes, join(te.encode(text), new Uint8Array([2]))));
+  const head = new Uint8Array(21);
+  head.set(salt);
+  new DataView(head.buffer).setUint32(16, 4096);
+  head[20] = 65;
+  return join(head, myPub, sealed);
+}
+async function sendPush(sub: Row, message: unknown) {
+  try {
+    const res = await fetch(sub.endpoint, {
+      method: "POST",
+      headers: {
+        TTL: "172800", Urgency: "normal", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream",
+        Authorization: await vapidHeader(sub.endpoint),
+      },
+      body: await encryptPush(sub.p256dh, sub.auth, JSON.stringify(message)),
+    });
+    await res.body?.cancel();
+    return res.status;
+  } catch (err) {
+    console.error("push failed", err);
+    return 0;
+  }
+}
+/* Same rules as the admin's "people waiting" list in the app (js/admin.js alertMatches). */
+function alertMatches(cr: Row, r: Row) {
+  cr = cr || {};
+  const sp = r.specs || {};
+  if (cr.category && cr.category !== r.category) return false;
+  if (cr.deal && cr.deal !== r.deal) return false;
+  if (cr.area) {
+    const a = String(cr.area).toLowerCase(), b = String(r.area || "").toLowerCase();
+    if (!b.includes(a) && !a.split(/[\s,]+/).some((w: string) => w.length > 3 && b.includes(w))) return false;
+  }
+  if (cr.max_price && r.price_value && Number(r.price_value) > cr.max_price) return false;
+  if (cr.bhk && !(sp.bhk >= cr.bhk)) return false;
+  return true;
+}
+const DAY_MS = 24 * 3600 * 1000;
+const NEW_MATCH: Record<string, string> = { en: "New property for you", te: "మీ కోసం కొత్త ప్రాపర్టీ", hi: "आपके लिए नई प्रॉपर्टी" };
+/* The admin just approved a listing: notify every phone whose alert matches, once.
+   Only listings made live in the last day qualify, so old ones cannot be pushed again. */
+async function listingLive(id: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ ok: false }, 400);
+  const { data: r } = await serverDb.from("listings")
+    .select("id,public_id,category,deal,title,area,price,price_value,specs,status,pushed_at,confirmed_at").eq("id", id).maybeSingle();
+  if (!r || r.status !== "active" || r.pushed_at) return json({ ok: true, sent: 0 });
+  if (!r.confirmed_at || Date.now() - new Date(r.confirmed_at).getTime() > DAY_MS) return json({ ok: true, sent: 0 });
+  await serverDb.from("listings").update({ pushed_at: new Date().toISOString() }).eq("id", id);
+  const { data: subs } = await serverDb.from("push_subscriptions").select("endpoint,p256dh,auth,criteria,lang").limit(5000);
+  const phones = new Map<string, Row>();
+  for (const s of subs || []) if (alertMatches(s.criteria, r) && !phones.has(s.endpoint)) phones.set(s.endpoint, s);
+  const gone: string[] = [];
+  let sent = 0;
+  const list = [...phones.values()];
+  for (let i = 0; i < list.length; i += 20) {
+    await Promise.all(list.slice(i, i + 20).map(async (s) => {
+      const status = await sendPush(s, {
+        title: `${NEW_MATCH[s.lang] || NEW_MATCH.en}: ${r.title}`,
+        body: [r.area, r.price].filter(Boolean).join(" · "),
+        id: r.public_id,
+      });
+      if (status >= 200 && status < 300) sent++;
+      else if (status === 404 || status === 410) gone.push(s.endpoint);
+    }));
+  }
+  if (gone.length) await serverDb.from("push_subscriptions").delete().in("endpoint", gone);
+  return json({ ok: true, sent });
+}
 /* An owner just posted or edited a listing: email the admin once per submission.
    The details come from the database, not from the request, so this cannot be used to send
    arbitrary emails; listings already alerted (notified_at set) are skipped. */
@@ -327,6 +457,10 @@ Deno.serve(async (req) => {
   const raw = await req.json().catch(() => null);
   if (raw && raw.type === "listing_posted") return listingPosted(String(raw.listing_id || ""));
   if (raw && raw.type === "enquiry_created") return enquiryCreated(String(raw.enquiry_id || ""));
+  if (raw && raw.type === "listing_live") return listingLive(String(raw.listing_id || ""));
+  if (raw && raw.type === "push_key") {
+    try { return json({ key: (await vapidKeys()).publicKey }); } catch (_) { return json({ error: "unavailable" }, 500); }
+  }
   const parsed = Body.safeParse(raw);
   if (!parsed.success) return json({ error: "Bad request" }, 400);
   const { listing_id, center, lang } = parsed.data;

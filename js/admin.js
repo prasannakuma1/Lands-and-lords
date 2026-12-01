@@ -132,6 +132,7 @@ async function viewAdmin(tab) {
       if (v && !instaEmbed(v)) { approve.disabled = false; toast(t("The reel link should be an Instagram reel or post link.")); return; }
       const res = await setListingStatus(r.id, "active", null, Object.assign({ verified: ver.checked }, v !== (r.reel || "") ? { reel: v || null } : {}));
       if (res.error) { approve.disabled = false; toast(t("Could not update. Try again.")); return; }
+      notifyLive(r.id);
       done(t("Approved. It is now on the map."));
     });
     const remind = c && c.owner_phone ? waButton(t("Ask owner"), c.owner_phone, () => "Hi " + (c.owner_name || "") + ", this is " + CONFIG.appName + ". Is your " + r.title + " in " + r.area + " (" + r.public_id + ") still available? Reply YES to keep it on the map, or tell us if it has been " + (CLOSED_TEXT[CLOSE_REASON[r.deal]] || "taken").toLowerCase() + ".") : null;
@@ -144,10 +145,18 @@ async function viewAdmin(tab) {
         if (res.error) { vt.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
         done(r.verified ? t("Verified badge removed.") : t("Marked as Verified."));
       });
+      const fu = isFeatured({ featuredUntil: r.featured_until });
+      if (fu) { top.append(featuredBadge()); card.append(el("p", "msg soft", t("Featured until {date}", { date: dateFmt(r.featured_until) }))); }
+      const ft = btnEl(fu ? t("Stop featuring") : t("Feature for 30 days"), "btn small" + (fu ? "" : " feat"), async () => {
+        ft.disabled = true;
+        const res = await sb.from("listings").update({ featured_until: fu ? null : new Date(Date.now() + 30 * DAY).toISOString() }).eq("id", r.id);
+        if (res.error) { ft.disabled = false; toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+        done(fu ? t("No longer featured.") : t("Featured for 30 days: shown first and highlighted on the map."));
+      });
       if (tab === "expiring") {
         if (remind) acts.append(remind);
         acts.append(renewButton(r, () => viewAdmin(tab)));
-      } else acts.append(btnEl(t("View on map"), "btn small", () => { closePanel(); focusListing(r.public_id); }), vt);
+      } else acts.append(btnEl(t("View on map"), "btn small", () => { closePanel(); focusListing(r.public_id); }), vt, ft);
       if (r.deal === "bnb") acts.append(availabilityButton(r, () => viewAdmin(tab)));
       acts.append(closeButton(r, () => viewAdmin(tab)), askReason(t("Remove from map"), "rejected", t("Removed from the map.")));
     } else acts.append(approve);

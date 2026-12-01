@@ -109,6 +109,15 @@ function notifyAdmin(type, id) {
   }).catch(() => {});
 }
 const notifyListing = id => notifyAdmin("listing", id);
+/* A listing was just approved: phones whose alerts match get a notification (sent once). */
+function notifyLive(id) {
+  if (!chatReady() || !id) return;
+  fetch(chatUrl(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", apikey: CONFIG.supabaseKey, Authorization: "Bearer " + CONFIG.supabaseKey },
+    body: JSON.stringify({ type: "listing_live", listing_id: id })
+  }).catch(() => {});
+}
 
 function initChat() {
   if (!chatReady()) return;

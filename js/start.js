@@ -32,6 +32,43 @@ function viewInstallHelp() {
   steps.forEach(s => ol.append(el("li", "", s)));
   body.append(ol, btnEl(t("Done"), "btn", closePanel));
 }
+/* ---- Phone notifications for "Alert me" (Web Push) ---- */
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window
+  && (location.protocol === "https:" || location.hostname === "localhost");
+function b64uBytes(s) {
+  const raw = atob((s + "===".slice((s.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, c => c.charCodeAt(0));
+}
+const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error("no service worker")), 8000))]);
+async function pushKey() {
+  const res = await fetch(chatUrl(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", apikey: CONFIG.supabaseKey, Authorization: "Bearer " + CONFIG.supabaseKey },
+    body: JSON.stringify({ type: "push_key" })
+  });
+  const j = await res.json();
+  if (!j.key) throw new Error("no key");
+  return j.key;
+}
+async function pushSubscribe(criteria) {
+  if (!pushSupported() || !sb) throw new Error("unsupported");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw Object.assign(new Error("denied"), { denied: perm === "denied" });
+  const reg = await swReady();
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(await pushKey()) });
+  const j = sub.toJSON();
+  const res = await sb.rpc("push_subscribe", { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_criteria: criteria, p_lang: LANG });
+  if (res.error) throw res.error;
+  store.set("pushOn", true);
+}
+async function pushUnsubscribe() {
+  try {
+    const sub = await (await swReady()).pushManager.getSubscription();
+    if (sub) { if (sb) await sb.rpc("push_unsubscribe", { p_endpoint: sub.endpoint }); await sub.unsubscribe(); }
+  } catch (e) { /* nothing to undo */ }
+  store.set("pushOn", false);
+}
 function initPhoneApp() {
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
     navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -61,6 +98,7 @@ async function start() {
   $("brandBtn").addEventListener("click", viewAbout);
   $("settingsBtn").addEventListener("click", viewSettings);
   $("listBtn").addEventListener("click", () => viewList());
+  $("compareBtn").addEventListener("click", viewCompare);
   initViewer();
   initChat();
   initMap();
@@ -69,6 +107,7 @@ async function start() {
   $("loading").hidden = true;
   renderChips();
   renderPins();
+  updateCompareBtn();
   if (location.hash === "#post") { try { history.replaceState(null, "", location.pathname); } catch (e) {} setTimeout(() => (session ? startPost() : viewAuth("in")), 600); }
   else if (location.hash === "#list") { try { history.replaceState(null, "", location.pathname); } catch (e) {} setTimeout(() => viewList(), 600); }
   if (openFromHash()) {
@@ -80,7 +119,7 @@ async function start() {
   $("q").addEventListener("input", onType);
   if (CONFIG.sheetCsvUrl || CONFIG.supabaseUrl) setInterval(async () => {
     const fresh = await loadListings(true);
-    if (fresh.length || sb) { listings = fresh; renderChips(); renderPins(); }
+    if (fresh.length || sb) { listings = fresh; renderChips(); renderPins(); updateCompareBtn(); }
   }, CONFIG.refreshSeconds * 1000);
   document.addEventListener("keydown", e => {
     if (!$("viewer").hidden) {

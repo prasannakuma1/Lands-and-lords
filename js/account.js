@@ -11,11 +11,15 @@ const CLOSE_LABEL = { rent: "Mark as rented", sale: "Mark as sold", lease: "Mark
    hidden columns; owners and admins get it through exact_locations(). */
 const BASE_COLS = "id,public_id,owner_id,category,deal,title,area,lat,lng,price,details,description,video,photos,status,review_note,verified,reel,created_at";
 const LISTING_COLS = BASE_COLS + ",price_value,specs,expires_at,closed_reason,closed_at";
+const COL_SETS = [LISTING_COLS + ",featured_until", LISTING_COLS, BASE_COLS];
 /* Run a listings query with all columns; if the database is older than this app
    (supabase/schema.sql not re-run yet), run it again with the older columns. */
 async function listingsQuery(build, extra) {
-  let res = await build(sb.from("listings").select(LISTING_COLS + (extra || "")));
-  if (res.error && /price_value|specs|expires_at|closed_|column/i.test(res.error.message || "")) res = await build(sb.from("listings").select(BASE_COLS + (extra || "")), true);
+  let res;
+  for (let i = 0; i < COL_SETS.length; i++) {
+    res = await build(sb.from("listings").select(COL_SETS[i] + (extra || "")), i === COL_SETS.length - 1);
+    if (!(res.error && /price_value|specs|expires_at|closed_|featured|column/i.test(res.error.message || ""))) return res;
+  }
   return res;
 }
 const rowToListing = (r, c) => {
@@ -25,7 +29,7 @@ const rowToListing = (r, c) => {
     lat: r.lat, lng: r.lng, price: r.price || "", details: r.details || "", description: r.description || "",
     video: r.video || "", photos: (r.photos || []).filter(u => /^https:\/\//.test(u)), listed: r.created_at || "",
     verified: !!r.verified, reel: r.reel || "", specs: r.specs || {}, priceValue: r.price_value ? Number(r.price_value) : null,
-    expiresAt: r.expires_at || null, status: r.status,
+    expiresAt: r.expires_at || null, status: r.status, featuredUntil: r.featured_until || null,
     ownerName: direct ? (c.owner_name || "") : "", ownerPhone: direct ? (c.owner_phone || "") : ""
   };
 };
@@ -718,6 +722,11 @@ async function viewMine() {
   ]);
   if (error) { say(msg, "err", t("Could not load your listings.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
   const stats = new Map(((statsRes && statsRes.data) || []).map(s => [s.public_id, s]));
+  const reviewsBy = new Map();
+  if (data.length) {
+    const rv = await sb.from("reviews").select("listing_id,owner_reply").eq("status", "approved").in("listing_id", data.map(r => r.id));
+    (rv.data || []).forEach(x => { const o = reviewsBy.get(x.listing_id) || { n: 0, open: 0 }; o.n++; if (!x.owner_reply) o.open++; reviewsBy.set(x.listing_id, o); });
+  }
   msg.textContent = data.length ? "" : t("You have not posted anything yet.");
   if (!data.length) body.append(btnEl(t("Post your first property"), "btn wa", startPost));
   data.forEach(r => {
@@ -740,6 +749,8 @@ async function viewMine() {
       sl.append(icon("eye"), document.createTextNode(t("{v} views · {c} contact taps · {s} shares", { v: s.views, c: s.contacts, s: s.shares })));
       card.append(sl);
     }
+    const featured = isFeatured({ featuredUntil: r.featured_until });
+    if (featured && r.status === "active" && !expired) card.append(el("p", "msg ok", "★ " + t("Featured until {date}: shown first and highlighted on the map.", { date: dateFmt(r.featured_until) })));
     const life = lifeText(r);
     const urgent = r.status === "active" && r.expires_at && new Date(r.expires_at) - Date.now() <= 3 * DAY;
     if (life) card.append(el("p", urgent ? "note" : "msg soft", life));
@@ -756,6 +767,13 @@ async function viewMine() {
     if (r.status === "active" || r.status === "pending") acts.append(closeButton(r, viewMine));
     if (r.status === "closed") acts.append(reopenButton(r, viewMine));
     if (r.deal === "bnb" && r.status !== "closed") acts.append(availabilityButton(r, viewMine));
+    const rvc = reviewsBy.get(r.id);
+    if (rvc) acts.append(btnEl(rvc.open ? t("Reviews ({n}) · {k} to answer", { n: rvc.n, k: rvc.open }) : t("Reviews ({n})", { n: rvc.n }), "btn small", () => viewOwnerReviews(r)));
+    if (r.status === "active" && !expired && !featured) {
+      const fb = waButton(CONFIG.featuredPrice ? t("Get featured ({price})", { price: CONFIG.featuredPrice }) : t("Get featured"), CONFIG.whatsappNumber,
+        () => "Hi " + CONFIG.appName + ", I'd like to feature my listing " + r.public_id + " (" + r.title + ", " + r.area + "). " + (CONFIG.featuredPrice ? "Price: " + CONFIG.featuredPrice + "." : "Please tell me the price."));
+      fb.classList.add("small", "feat"); fb.classList.remove("wa"); acts.append(fb);
+    }
     let armed = false;
     const del = btnEl(t("Delete"), "btn small danger", async () => {
       if (!armed) { armed = true; del.textContent = t("Tap again to delete"); return; }
@@ -769,6 +787,37 @@ async function viewMine() {
     card.append(acts); body.append(card);
   });
   body.append(btnEl(t("Back"), "btn quiet", viewHome));
+}
+
+/* Owner: answer published reviews of one listing. */
+async function viewOwnerReviews(r) {
+  const body = openPanel(t("Reviews") + " · " + (r.public_id || ""));
+  body.append(el("p", "msg soft", t("Thank people and answer any concern. Your reply shows under the review for everyone.")));
+  const msg0 = el("p", "msg soft", t("Loading..."));
+  body.append(msg0);
+  const { data, error } = await sb.from("reviews").select("id,rating,comment,name,reply,owner_reply,created_at").eq("status", "approved").eq("listing_id", r.id).order("created_at", { ascending: false });
+  if (error) { say(msg0, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewMine)); return; }
+  msg0.remove();
+  const direct = isDirect(r);
+  data.forEach(rv => {
+    const card = el("div", "item");
+    card.append(reviewItem(Object.assign({}, rv, { owner_reply: null })));
+    const ta = inp("textarea", { maxLength: 400, value: rv.owner_reply || "", placeholder: t("e.g. Thank you! Glad you liked the place.") });
+    const m = el("p", "msg"); m.setAttribute("role", "alert");
+    const save = btnEl(rv.owner_reply ? t("Update reply") : t("Post reply"), "btn small wa", async () => {
+      const v = ta.value.trim();
+      if (!direct && findContacts(v).length) { say(m, "err", t("Please don't put phone numbers, emails or links in your reply.")); return; }
+      save.disabled = true;
+      const res = await sb.from("reviews").update({ owner_reply: v || null }).eq("id", rv.id);
+      save.disabled = false;
+      if (res.error) { say(m, "err", /phone numbers/i.test(res.error.message || "") ? t("Please don't put phone numbers, emails or links in your reply.") : t("Could not save. Try again.")); return; }
+      say(m, "ok", v ? t("Reply posted.") : t("Reply removed."));
+      save.textContent = v ? t("Update reply") : t("Post reply");
+    });
+    card.append(fieldOf(t("Your reply"), ta), m, save);
+    body.append(card);
+  });
+  body.append(btnEl(t("Back"), "btn quiet", viewMine));
 }
 
 /* ---- visitors: site visits and alerts (saved for the admin; visitors can't read them back) ---- */
@@ -830,6 +879,7 @@ function reviewItem(rv) {
   top.append(who, el("span", "stars", starsText(rv.rating)));
   d.append(top);
   if (rv.comment) d.append(el("p", "", rv.comment));
+  if (rv.owner_reply) { const rp = el("p", "review-reply owner"); rp.append(el("b", "", t("Reply from the owner") + ": "), document.createTextNode(rv.owner_reply)); d.append(rp); }
   if (rv.reply) { const rp = el("p", "review-reply"); rp.append(el("b", "", t("Reply from {app}", { app: CONFIG.appName }) + ": "), document.createTextNode(rv.reply)); d.append(rp); }
   return d;
 }
@@ -843,7 +893,8 @@ function reviewsSection(l) {
   sec.append(list);
   if (ratingOf(l)) {
     list.append(el("p", "msg soft", t("Loading...")));
-    sb.from("reviews").select("id,rating,comment,name,reply,created_at").eq("status", "approved").eq("listing_id", l.uid).order("created_at", { ascending: false }).limit(20)
+    const q = cols => sb.from("reviews").select(cols).eq("status", "approved").eq("listing_id", l.uid).order("created_at", { ascending: false }).limit(20);
+    q("id,rating,comment,name,reply,owner_reply,created_at").then(r => r.error ? q("id,rating,comment,name,reply,created_at") : r)
       .then(({ data }) => {
         list.textContent = "";
         (data || []).slice(0, 3).forEach(rv => list.append(reviewItem(rv)));
@@ -985,17 +1036,45 @@ function viewAlert() {
   const r2 = el("div", "two"); r2.append(fieldOf(t("Budget up to (₹)"), budget), bhkField);
   fillDeals();
   const who = contactFields();
+  // Phone notifications (needs the installed app on iPhone).
+  let pushBox = null, pushRow = null;
+  if (typeof pushSupported === "function" && pushSupported() && chatReady()) {
+    pushBox = inp("input", { type: "checkbox", checked: Notification.permission !== "denied" });
+    pushRow = el("label", "check");
+    pushRow.append(pushBox, document.createTextNode(" " + t("Also send a notification to this phone")));
+  } else if (typeof isIOS === "function" && isIOS() && !isStandalone()) {
+    pushRow = el("p", "msg soft", t("On iPhone, install the app first to get notifications."));
+  }
   const msg = el("p", "msg"); msg.setAttribute("role", "alert");
   const go = btnEl(t("Save my alert"), "btn wa", async () => {
-    if (!who.name.value.trim()) { say(msg, "err", t("Enter your name.")); return; }
-    if (digits(who.phone.value).length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    const push = !!(pushBox && pushBox.checked);
+    const hasName = !!who.name.value.trim(), ph = digits(who.phone.value);
+    const wa = hasName && ph.length >= 10;
+    if (!push || hasName || ph.length) {
+      if (!hasName) { say(msg, "err", push ? t("Enter your name and phone, or leave both empty to get only phone notifications.") : t("Enter your name.")); return; }
+      if (ph.length < 10) { say(msg, "err", t("Enter your 10-digit phone number.")); return; }
+    }
     const criteria = { category: cat.value, deal: deal.value || null, area: area.value.trim() || null, max_price: num(budget.value), bhk: cat.value === "house" && bhk.value ? Number(bhk.value) : null };
     const summary = [criteria.bhk ? criteria.bhk + "+ BHK" : "", CATS[cat.value].one.toLowerCase(), criteria.deal ? DEALS[criteria.deal].label.toLowerCase() : "", criteria.area ? "in " + criteria.area : "", criteria.max_price ? "up to " + inr(criteria.max_price) : ""].filter(Boolean).join(" ");
     go.disabled = true; say(msg, "soft", t("Sending..."));
-    const res = await saveRequest({ kind: "alert", criteria, name: who.name.value.trim(), phone: who.phone.value.trim(), message: "Alert: " + summary });
-    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    let pushed = false, pushErr = "";
+    if (push) {
+      try { await pushSubscribe(criteria); pushed = true; }
+      catch (e) { pushErr = e && e.denied ? t("Notifications are blocked for this site. Allow them in your phone's settings for this app.") : t("Could not turn on notifications on this phone."); }
+      if (!pushed && !wa) { go.disabled = false; say(msg, "err", pushErr); return; }
+    }
+    if (wa) {
+      const res = await saveRequest({ kind: "alert", criteria, name: who.name.value.trim(), phone: who.phone.value.trim(), message: "Alert: " + summary });
+      if (res.error && !pushed) { go.disabled = false; say(msg, "err", t("Could not send. Please WhatsApp or call us instead.")); return; }
+    }
     body.textContent = "";
-    body.append(el("p", "msg ok", t("Saved. We will WhatsApp you when a matching property comes up.")), btnEl(t("Done"), "btn", closePanel));
+    body.append(el("p", "msg ok", pushed && wa ? t("Saved. We will WhatsApp you, and this phone gets a notification, when a matching property comes up.")
+      : pushed ? t("Saved. This phone gets a notification when a matching property comes up.")
+      : t("Saved. We will WhatsApp you when a matching property comes up.")));
+    if (pushErr) body.append(el("p", "note", pushErr));
+    body.append(btnEl(t("Done"), "btn", closePanel));
   });
-  body.append(r1, fieldOf(t("Area"), area), r2, who.row, msg, go);
+  body.append(r1, fieldOf(t("Area"), area), r2, who.row);
+  if (pushRow) body.append(pushRow);
+  body.append(msg, go);
 }

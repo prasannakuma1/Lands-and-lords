@@ -52,6 +52,7 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - Weekly encrypted database backup by GitHub Actions (`.github/workflows/backup.yml`)
 - Admin "Post for an owner" with optional instant publishing; voice input for title and description
 - Terms of use page; daily spam limits on enquiries, reviews and new listings
+- "Getting there" on every listing: road distance and drive time from your location or a saved place (free OSRM routing), Google Earth 3D view, and Street View for rent and lease
 
 **Owners**
 - Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)

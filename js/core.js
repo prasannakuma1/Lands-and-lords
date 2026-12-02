@@ -936,7 +936,7 @@ function openListing(id) {
     if (l.deal === "sale") help.append(serviceLink(t("Living abroad? NRI help and video-call site visits"), "nri", l));
     if (help.childNodes.length) s.append(help);
   }
-  s.append(nearbySection(l));
+  s.append(nearbySection(l), exploreSection(l));
   if (!l.sample && typeof sb !== "undefined" && sb) s.append(reviewsSection(l));
 
   const c = el("div", "contact");
@@ -1317,6 +1317,89 @@ function nearbySection(l) {
   };
   d.addEventListener("toggle", () => { if (d.open && !loaded) { loaded = true; load(); } });
   return d;
+}
+
+/* ---- Travel time, 3D view and Street View (all free services) ---- */
+/* Road distance and drive time with the free OSRM route service (no traffic). */
+async function routeTo(from, l) {
+  const url = "https://router.project-osrm.org/route/v1/driving/" + from[1].toFixed(5) + "," + from[0].toFixed(5) + ";" + Number(l.lng).toFixed(5) + "," + Number(l.lat).toFixed(5) + "?overview=false";
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const j = await res.json();
+  if (!j.routes || !j.routes[0]) throw new Error("no route");
+  return { km: j.routes[0].distance / 1000, min: Math.max(1, Math.round(j.routes[0].duration / 60)) };
+}
+async function findPlace(q) {
+  const res = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q=" + encodeURIComponent(q));
+  const hits = await res.json();
+  return hits.length ? { name: q, at: [parseFloat(hits[0].lat), parseFloat(hits[0].lon)] } : null;
+}
+const travelText = r => t("{km} km · about {min} min by car", { km: r.km < 10 ? r.km.toFixed(1) : Math.round(r.km), min: r.min });
+function exploreSection(l) {
+  const sec = el("section", "explore");
+  const out = el("div", "stack");
+  const approx = !isDirect(l) && !l.sample;
+  const show = (label, from) => {
+    out.textContent = "";
+    out.append(el("p", "msg soft", t("Working out the route...")));
+    routeTo(from, l).then(r => {
+      out.textContent = "";
+      const p = el("p", "travel");
+      p.append(el("strong", "", travelText(r)), document.createTextNode(" " + t("from {place}", { place: label })));
+      out.append(p, el("p", "msg soft", approx ? t("Road distance to the approximate area, without traffic.") : t("Road distance, without traffic.")));
+    }).catch(() => {
+      out.textContent = "";
+      out.append(el("p", "msg soft", t("{km} km in a straight line from {place}. The route service is busy; try again later.", { km: km(from, [l.lat, l.lng]).toFixed(1), place: label })));
+    });
+  };
+  const head = el("div", "row spread"); head.append(el("h3", "", t("Getting there")));
+  const btns = el("div", "row");
+  const me1 = btnEl("🚗 " + t("From my location"), "btn small", () => {
+    if (!navigator.geolocation) { toast(t("Location is not available on this device.")); return; }
+    navigator.geolocation.getCurrentPosition(p => show(t("your location"), [p.coords.latitude, p.coords.longitude]),
+      () => toast(t("Could not get your location. Allow location access and try again.")), { timeout: 12000, maximumAge: 300000 });
+  });
+  // A place the visitor cares about (office, school), remembered on this phone.
+  const fav = store.get("myPlace", null);
+  const placeBtn = btnEl("🏢 " + (fav ? t("From {place}", { place: fav.name }) : t("From another place")), "btn small", () => {
+    if (fav && placeBtn.dataset.ask !== "1") { show(fav.name, fav.at); return; }
+    const box = el("div", "reel-row");
+    const q = inp("input", { maxLength: 80, placeholder: t("e.g. your office, college or a landmark") });
+    const go = btnEl(t("Go"), "btn small wa", async () => {
+      if (!q.value.trim()) return;
+      go.disabled = true;
+      let pl = null;
+      try { pl = await findPlace(q.value.trim() + (/visakhapatnam|vizag/i.test(q.value) ? "" : ", Visakhapatnam")); } catch (e) {}
+      if (!pl) { try { pl = await findPlace(q.value.trim()); } catch (e) {} }
+      go.disabled = false;
+      if (!pl) { toast(t("No place found for \"{q}\".", { q: q.value.trim() })); return; }
+      pl.name = q.value.trim();
+      store.set("myPlace", pl); box.remove();
+      placeBtn.textContent = "🏢 " + t("From {place}", { place: pl.name });
+      show(pl.name, pl.at);
+    });
+    box.append(fieldOf(t("Place"), q), go);
+    out.textContent = ""; out.append(box); q.focus();
+  });
+  btns.append(me1, placeBtn);
+  if (fav) { const ch = btnEl(t("Change place"), "btn small quiet", () => { placeBtn.dataset.ask = "1"; placeBtn.click(); placeBtn.dataset.ask = ""; }); btns.append(ch); }
+  // Free Google views: 3D (Google Earth) for every listing; Street View only where the exact spot is public.
+  const views = el("div", "row");
+  const earth = el("a", "btn small");
+  earth.append(document.createTextNode("🌍 " + (approx ? t("See the area in 3D") : t("See it in 3D"))));
+  earth.href = "https://earth.google.com/web/@" + Number(l.lat).toFixed(5) + "," + Number(l.lng).toFixed(5) + ",40a," + (approx ? 1500 : 450) + "d,35y,0h,60t,0r";
+  earth.target = "_blank"; earth.rel = "noopener";
+  views.append(earth);
+  if (!approx) {
+    const sv = el("a", "btn small");
+    sv.append(document.createTextNode("🚶 " + t("Street View")));
+    sv.href = "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=" + Number(l.lat).toFixed(6) + "," + Number(l.lng).toFixed(6);
+    sv.target = "_blank"; sv.rel = "noopener";
+    views.append(sv);
+  }
+  sec.append(head, btns, out, views);
+  if (fav) setTimeout(() => show(fav.name, fav.at), 0);
+  return sec;
 }
 
 /* ---- Compare up to 3 listings ---- */
@@ -1809,7 +1892,7 @@ function viewAbout() {
     t("Listings you save with the heart, your filters and your language are kept on your device only."),
     t("We count listing views, contact taps and searches as totals, to show owners how their listing is doing. We don't record who you are."),
     t("The chat is answered by an AI assistant (Claude, made by Anthropic), which sees your messages and the public listing details. If you leave your name and number in the chat, we save them to call you back. Please don't share bank or ID details in the chat."),
-    t("The app asks for your location only to centre the map near you. It is not saved. Place searches are sent to OpenStreetMap services to find the place."),
+    t("The app asks for your location only to centre the map near you and to work out travel times. It is not saved. Place searches and routes are sent to free OpenStreetMap services to find the place and the road distance."),
     t("You can edit or delete your listings at any time from My listings. To delete your account, contact us."));
   if (CONFIG.reraNumber) sec(t("Registration"), t("{app} is a registered real estate agent with the Andhra Pradesh Real Estate Regulatory Authority (AP RERA). Registration No. {no}.", { app: n, no: CONFIG.reraNumber }));
   if (CONFIG.instagramUrl) {

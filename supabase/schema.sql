@@ -1034,3 +1034,56 @@ returns jsonb language sql stable security definer set search_path = public as $
   from public.profiles p where p.share_code = p_code;
 $$;
 grant execute on function public.tenant_profile(text) to anon, authenticated;
+
+-- =====================================================================
+-- Spam limits: stop one phone number (or account) flooding you with requests.
+-- =====================================================================
+create or replace function public.phone_key(p text)
+returns text language sql immutable as $$ select right(regexp_replace(coalesce(p, ''), '\D', '', 'g'), 10) $$;
+
+create or replace function public.limit_enquiries()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.source = 'app' then
+    if (select count(*) from public.enquiries
+        where public.phone_key(phone) = public.phone_key(new.phone) and created_at > now() - interval '1 day') >= 10 then
+      raise exception 'Too many requests from this number today. Please WhatsApp or call us.';
+    end if;
+    if (select count(*) from public.enquiries where source = 'app' and created_at > now() - interval '1 minute') >= 30 then
+      raise exception 'Too many requests right now. Please try again in a minute.';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists limit_enquiries on public.enquiries;
+create trigger limit_enquiries before insert on public.enquiries for each row execute function public.limit_enquiries();
+
+create or replace function public.limit_reviews()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if exists (select 1 from public.reviews where listing_id = new.listing_id and public.phone_key(phone) = public.phone_key(new.phone)) then
+    raise exception 'You have already reviewed this listing.';
+  end if;
+  if (select count(*) from public.reviews
+      where public.phone_key(phone) = public.phone_key(new.phone) and created_at > now() - interval '1 day') >= 3 then
+    raise exception 'Too many reviews from this number today.';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists limit_reviews on public.reviews;
+create trigger limit_reviews before insert on public.reviews for each row execute function public.limit_reviews();
+
+create or replace function public.limit_listings()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null and not public.is_admin()
+     and (select count(*) from public.listings where owner_id = auth.uid() and created_at > now() - interval '1 day') >= 10 then
+    raise exception 'You have posted many listings today. Please try again tomorrow or contact us.';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists limit_listings on public.listings;
+create trigger limit_listings before insert on public.listings for each row execute function public.limit_listings();

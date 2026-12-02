@@ -171,6 +171,10 @@ If anything fails, take a screenshot and share it.
 4. Owners' ratings show on their rent and lease listings. Tenants' ratings are private: a tenant shares their profile link, and it is added automatically when they WhatsApp an owner from a rent listing.
 5. If someone says a rating is wrong, check with both sides; you can reject it later in Supabase if needed.
 
+**Posting for owners**: **My account → Post for an owner**. Put the owner's name and phone; tick **Publish straight away** if you have already checked it. The 🎤 button on the title and description lets you (or owners) speak instead of typing, in English, Telugu or Hindi (Chrome on Android works best).
+
+**Terms of use**: the app has Terms of use (About → Terms of use; linked when people sign up and post). They are a draft written for you: **have your advocate read and adjust them**, especially section 3 on your fee.
+
 **For visitors** (nothing for you to do): sale listings have an **EMI calculator**, every listing has **What's nearby** (schools, hospitals, bus stops, railway stations, beaches, from OpenStreetMap), and **Compare** puts up to 3 properties side by side.
 
 **Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.
@@ -266,6 +270,32 @@ Owners can confirm their phone number with a 6-digit SMS code before posting. Li
 1. Create an account with an SMS provider that Supabase supports, for example **Twilio** (Twilio Verify) or **MessageBird**. Sending SMS to Indian numbers needs DLT registration (sender ID and message template); the provider guides you. Expect roughly ₹0.25–1 per SMS.
 2. Supabase → **Authentication** → **Sign In / Providers** → **Phone** → switch it on, choose the provider and paste its keys → **Save**.
 3. In `index.html` set `phoneOtp: true` (see "How to change a setting").
+
+## Get found on Google (15 minutes, once)
+
+Every 6 hours GitHub automatically makes a simple page for each live listing (`p/HR-12345.html`), a list of all listings (`p/`) and a `sitemap.xml`. Phone numbers are never put on these pages. To tell Google about them:
+1. Go to **search.google.com/search-console** and sign in with your Google account.
+2. **Add property** → **URL prefix** → paste `https://prasannakuma1.github.io/Lands-and-lords/` → **Continue**.
+3. Choose the **HTML tag** method, copy the `<meta name="google-site-verification" ...>` line and send it to Claude to add to `index.html` (or add it yourself just below `<meta charset="utf-8">`). Then click **Verify**.
+4. Left menu **Sitemaps** → type `sitemap.xml` → **Submit**.
+
+Google usually starts showing pages within 1–4 weeks. To refresh the pages straight away after approving listings: GitHub → **Actions** → **Listing pages for Google** → **Run workflow**.
+
+## Weekly backup (10 minutes, once)
+
+Every Sunday night GitHub saves an encrypted copy of your database (listings, owners' contacts, enquiries, reviews, ratings and accounts; not photos). It needs two secrets:
+1. **The database address:** Supabase → **Connect** (top of the project) → **Session pooler** → copy the URI. Replace `[YOUR-PASSWORD]` with your database password (Supabase → Project Settings → Database → Reset database password if you don't know it).
+2. **A backup passphrase:** make up a long phrase (e.g. four random words) and **write it down somewhere safe**. Without it the backups cannot be opened; nobody can recover it.
+3. GitHub → repository → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**: name `SUPABASE_DB_URL` with the address, then `BACKUP_PASSPHRASE` with the passphrase.
+4. Test it: **Actions** → **Weekly database backup** → **Run workflow**. After 2–3 minutes a green tick appears; the file is under that run → **Artifacts** (kept 90 days).
+
+**To restore** (ask Claude or a developer to help): download the artifact, then `gpg -d landsnlords-backup-DATE.tar.gz.gpg | tar -xz`, and load `accounts-DATE.sql` then `public-DATE.sql` into a Supabase project with `psql`. A message "schema public already exists" is normal.
+
+Supabase's paid plan (about US$25 a month) also keeps daily backups and photos; consider it once the business grows.
+
+## Spam limits (automatic)
+
+To stop anyone flooding you: at most 10 enquiries per phone number per day, one review per phone per listing (3 a day), and 10 new listings per owner account per day. Your own admin posting has no limit. The assistant's chat leads are not limited.
 
 ## Languages
 

@@ -936,5 +936,19 @@ window.I18N.te = {
   "Returned the deposit fairly": "డిపాజిట్ న్యాయంగా తిరిగి ఇచ్చారు",
   "Fixed problems quickly": "సమస్యలు త్వరగా సరిచేశారు",
   "House as shown in the listing": "లిస్టింగ్‌లో చూపినట్టే ఇల్లు",
-  "Respected privacy": "ప్రైవసీని గౌరవించారు"
+  "Respected privacy": "ప్రైవసీని గౌరవించారు",
+  "Speak instead of typing": "టైప్ చేయకుండా మాట్లాడండి",
+  "Could not hear you. Allow the microphone and try again.": "మీ మాట వినిపించలేదు. మైక్రోఫోన్‌కు అనుమతి ఇచ్చి మళ్ళీ ప్రయత్నించండి.",
+  "Listening... speak now.": "వింటున్నాం... ఇప్పుడు మాట్లాడండి.",
+  "Terms of use": "వినియోగ నిబంధనలు",
+  "The terms are in English. Ask us if you would like them explained in Telugu or Hindi.": "నిబంధనలు ఇంగ్లీష్‌లో ఉన్నాయి. తెలుగు లేదా హిందీలో వివరించాలంటే మమ్మల్ని అడగండి.",
+  "You have posted many listings today. Please try again tomorrow or contact us.": "ఈరోజు మీరు చాలా లిస్టింగ్‌లు పోస్ట్ చేశారు. రేపు మళ్ళీ ప్రయత్నించండి లేదా మమ్మల్ని సంప్రదించండి.",
+  "Too many requests today. Please WhatsApp or call us.": "ఈరోజు చాలా అభ్యర్థనలు వచ్చాయి. దయచేసి WhatsApp చేయండి లేదా కాల్ చేయండి.",
+  "By creating an account you agree to the Terms of use.": "ఖాతా సృష్టించడం ద్వారా మీరు వినియోగ నిబంధనలకు అంగీకరిస్తున్నారు.",
+  "Post for an owner": "యజమాని తరఫున పోస్ట్ చేయండి",
+  "Posting for an owner: put the owner's name and phone below. You manage this listing yourself (My listings and Review listings).": "యజమాని తరఫున పోస్ట్ చేస్తున్నారు: కింద యజమాని పేరు, ఫోన్ ఇవ్వండి. ఈ లిస్టింగ్‌ను మీరే నిర్వహిస్తారు (నా లిస్టింగ్‌లు, లిస్టింగ్‌ల సమీక్ష).",
+  "By posting you confirm the details are true and agree to the Terms of use.": "పోస్ట్ చేయడం ద్వారా వివరాలు నిజమని నిర్ధారిస్తూ వినియోగ నిబంధనలకు అంగీకరిస్తున్నారు.",
+  "Publish straight away (I have checked it)": "వెంటనే ప్రచురించండి (నేను తనిఖీ చేశాను)",
+  "Published. It is live on the map now.": "ప్రచురించబడింది. ఇప్పుడు మ్యాప్‌పై ఉంది.",
+  "You have already reviewed this listing.": "మీరు ఈ లిస్టింగ్‌ను ఇప్పటికే రివ్యూ చేశారు."
 };

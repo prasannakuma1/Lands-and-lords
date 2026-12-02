@@ -936,5 +936,19 @@ window.I18N.hi = {
   "Returned the deposit fairly": "डिपॉज़िट ईमानदारी से लौटाया",
   "Fixed problems quickly": "समस्याएँ जल्दी ठीक कीं",
   "House as shown in the listing": "घर लिस्टिंग में दिखाए जैसा",
-  "Respected privacy": "निजता का सम्मान किया"
+  "Respected privacy": "निजता का सम्मान किया",
+  "Speak instead of typing": "टाइप करने के बजाय बोलें",
+  "Could not hear you. Allow the microphone and try again.": "आपकी आवाज़ नहीं सुनाई दी। माइक्रोफ़ोन की अनुमति दें और फिर कोशिश करें।",
+  "Listening... speak now.": "सुन रहे हैं... अब बोलें।",
+  "Terms of use": "उपयोग की शर्तें",
+  "The terms are in English. Ask us if you would like them explained in Telugu or Hindi.": "शर्तें अंग्रेज़ी में हैं। तेलुगु या हिंदी में समझना हो तो हमसे पूछें।",
+  "You have posted many listings today. Please try again tomorrow or contact us.": "आज आपने बहुत सी लिस्टिंग पोस्ट की हैं। कल फिर कोशिश करें या हमसे संपर्क करें।",
+  "Too many requests today. Please WhatsApp or call us.": "आज बहुत अनुरोध हो गए। कृपया WhatsApp या कॉल करें।",
+  "By creating an account you agree to the Terms of use.": "खाता बनाकर आप उपयोग की शर्तों से सहमत होते हैं।",
+  "Post for an owner": "मालिक की ओर से पोस्ट करें",
+  "Posting for an owner: put the owner's name and phone below. You manage this listing yourself (My listings and Review listings).": "मालिक की ओर से पोस्ट: नीचे मालिक का नाम और फ़ोन डालें। यह लिस्टिंग आप खुद संभालेंगे (मेरी लिस्टिंग और लिस्टिंग जाँचें)।",
+  "By posting you confirm the details are true and agree to the Terms of use.": "पोस्ट करके आप पुष्टि करते हैं कि विवरण सही हैं और उपयोग की शर्तों से सहमत हैं।",
+  "Publish straight away (I have checked it)": "तुरंत प्रकाशित करें (मैंने जाँच लिया है)",
+  "Published. It is live on the map now.": "प्रकाशित हो गया। अब यह मैप पर है।",
+  "You have already reviewed this listing.": "आप इस लिस्टिंग का रिव्यू पहले ही कर चुके हैं।"
 };

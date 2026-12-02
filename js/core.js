@@ -1718,6 +1718,69 @@ function viewSettings() {
   body.append(btnEl(t("About {app}", { app: CONFIG.appName }), "btn quiet", viewAbout));
 }
 
+/* ---- Speak instead of typing (Chrome on Android and desktop; Safari on iPhone) ---- */
+const SpeechRec = typeof window !== "undefined" ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+function withMic(field, target) {
+  if (!SpeechRec) return field;
+  const b = el("button", "mic"); b.type = "button";
+  b.setAttribute("aria-label", t("Speak instead of typing")); b.title = t("Speak instead of typing");
+  b.textContent = "🎤";
+  let rec = null;
+  b.addEventListener("click", () => {
+    if (rec) { rec.stop(); return; }
+    rec = new SpeechRec();
+    rec.lang = LOCALE; rec.interimResults = false; rec.continuous = false;
+    rec.onresult = e => {
+      const said = Array.from(e.results).map(r => r[0].transcript).join(" ").trim();
+      if (!said) return;
+      target.value = (target.value ? target.value.replace(/\s*$/, " ") : "") + said;
+      target.dispatchEvent(new Event("input"));
+    };
+    rec.onerror = () => toast(t("Could not hear you. Allow the microphone and try again."));
+    rec.onend = () => { rec = null; b.classList.remove("on"); };
+    try { rec.start(); b.classList.add("on"); toast(t("Listening... speak now.")); } catch (e) { rec = null; }
+  });
+  const w = el("div", "mic-wrap"); w.append(field, b);
+  return w;
+}
+
+/* ---- Terms of use (English; have your advocate check them before launch) ---- */
+function viewTerms() {
+  const n = CONFIG.appName, phone = CONFIG.callNumber || CONFIG.whatsappNumber;
+  const body = openPanel(t("Terms of use"));
+  if (LANG !== "en") body.append(el("p", "msg soft", t("The terms are in English. Ask us if you would like them explained in Telugu or Hindi.")));
+  const sec = (title, ...paras) => { const d = el("section", "about"); d.append(el("h3", "", title)); paras.forEach(p => d.append(el("p", "", p))); body.append(d); };
+  sec("1. About us",
+    n + " is a property listing and real estate agency service for Visakhapatnam and nearby areas." + (CONFIG.reraNumber ? " We are registered with AP RERA as a real estate agent, registration no. " + CONFIG.reraNumber + "." : ""),
+    "By using the app or website you agree to these terms. If you do not agree, please do not use it.");
+  sec("2. Listings",
+    "Posting a property is free. You may post only a property you own or are authorised in writing to rent, lease or sell. The details, photos, price and documents you give must be true and current. Brokers may not post as owners.",
+    "Every listing is checked before it appears, but the details come from the owner. " + n + " does not guarantee that a listing is accurate, available or free of legal problems. A \"Verified\" badge or \"Checked\" document means we have seen the originals; it is not a legal title opinion.",
+    "We may edit, refuse or remove any listing, for example if it is false, out of date, duplicated or against the law. Listings leave the map if the owner does not confirm they are still available.");
+  sec("3. Sales, BnB stays and our fee",
+    "For houses and land for sale, and for BnB stays, enquiries come to " + n + " and we arrange site visits and introductions. The owner's contact details are not shared until the owner agrees.",
+    "Our service fee (commission) for a sale or stay arranged through us is agreed in writing with the owner before we start, and with the buyer where applicable. Owners agree not to avoid our fee by dealing directly with a buyer or guest we introduced, for the period stated in that agreement.");
+  sec("4. Rent and lease",
+    "For rent and lease listings, the owner's name and phone number are shown so visitors can contact them directly. No fee is charged for this. Rent agreements, deposits and the condition of the property are between the owner and the tenant.");
+  sec("5. Before you pay",
+    "Always see the property and the original documents before you pay any advance or token amount. Do not pay anyone who asks for money before a site visit. " + n + " never asks for payment through the chat.",
+    "Optional services (home loan help, advocate document check, rent agreement, packers and movers, tenant verification, valuation, NRI help) are given by us or by partners we introduce. Charges are told to you before you agree.");
+  sec("6. Reviews and ratings",
+    "Reviews of listings, and ratings between tenants and owners after a rental arranged through us, must be honest, about your own experience, and free of abuse, phone numbers and details of anyone's private life. We check them before they appear and may refuse or remove any of them. A person who is rated can reply, and can ask us to review a rating they believe is wrong.");
+  sec("7. Things you must not do",
+    "Post false, misleading or someone else's property; impersonate anyone; post abusive or unlawful content; collect other users' contact details for marketing; send spam or automated requests; or try to break or misuse the app. We may close the account of anyone who does.");
+  sec("8. Chat assistant",
+    "The chat is answered by an AI assistant. Its answers are for information only and may contain mistakes. Check important details with us and in the documents.");
+  sec("9. Privacy",
+    "How we use your information is explained under Privacy on the About page. By using the app you agree to that use.");
+  sec("10. Liability",
+    "The app is provided as it is. To the extent the law allows, " + n + " is not responsible for loss caused by a listing's details, by the conduct of owners, tenants, buyers or partners, or by the app being unavailable. Nothing in these terms limits rights you have under Indian consumer law.");
+  sec("11. Changes and law",
+    "We may update these terms; the version in the app applies. These terms are governed by the laws of India, and courts at Visakhapatnam have jurisdiction.");
+  sec("12. Contact", "Questions or complaints: WhatsApp or call " + (phone || n) + ".");
+  body.append(btnEl(t("Done"), "btn", closePanel));
+}
+
 /* ---- About, how it works, privacy ---- */
 function viewAbout() {
   const n = CONFIG.appName;
@@ -1739,6 +1802,7 @@ function viewAbout() {
   sec(t("Ratings between tenants and owners"),
     t("After a rental arranged through {app}, the tenant and the owner can rate each other with stars and short tags. Each rating is checked by {app} and appears only after both have rated, or 14 days later.", { app: n }),
     t("Owners' ratings are shown on their rent and lease listings. A tenant's ratings are private: only people the tenant sends their profile link to can see them. Anyone rated can reply, and can ask us to correct a rating that is wrong."));
+  body.append(btnEl(t("Terms of use"), "btn quiet", viewTerms));
   sec(t("Privacy"),
     t("When you post a property we store your email address, the listing details and photos, and your name and phone number."),
     t("Your phone number is shown to visitors only for rent and lease listings. For sales and stays it is seen only by {app}.", { app: n }),

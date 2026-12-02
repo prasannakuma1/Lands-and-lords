@@ -112,7 +112,13 @@ async function start() {
   updateCompareBtn();
   if (location.hash === "#post") { try { history.replaceState(null, "", location.pathname); } catch (e) {} setTimeout(() => (session ? startPost() : viewAuth("in")), 600); }
   else if (location.hash === "#list") { try { history.replaceState(null, "", location.pathname); } catch (e) {} setTimeout(() => viewList(), 600); }
-  if (openFromHash()) {
+  const h = location.hash;
+  if (/^#rate-[A-Za-z0-9]{4,12}$/.test(h) || /^#tenant-[a-z0-9]{6,16}$/.test(h)) {
+    try { history.replaceState(null, "", location.pathname); } catch (e) {}
+    const code = h.replace(/^#(rate|tenant)-/, "");
+    setTimeout(() => (h.startsWith("#rate-") ? claimRental(code) : viewTenantProfile(code)), 700);
+    intro();
+  } else if (openFromHash()) {
     const l = listings.find(x => x.id === selectedId);
     if (map && l) map.setView([l.lat, l.lng], 15);
   } else intro();

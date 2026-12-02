@@ -4,6 +4,14 @@ const newDraft = () => ({ id: null, publicId: "", wasStatus: "", photos: [], rem
   category: "house", deal: "rent", title: "", area: "", priceValue: "", specs: {}, description: "", ownerName: "", ownerPhone: "", lat: null, lng: null, files: [],
   boundary: null, surveyNo: "", layoutNo: "" });
 let draft = newDraft();
+let afterAuth = null, myProfile = null;
+/* Your share code and ratings (for the tenant profile link). */
+async function loadMyProfile() {
+  if (!sb || !session) { myProfile = null; return; }
+  try { const r = await sb.rpc("my_profile"); myProfile = r.error ? null : r.data; } catch (e) { myProfile = null; }
+  const pending = store.get("pendingRate", "");
+  if (pending && myProfile) { store.set("pendingRate", ""); claimRental(pending); }
+}
 const STATUS_TEXT = { pending: "Waiting for approval", active: "Live on the map", rejected: "Not approved", closed: "Closed", expired: "Expired" };
 const CLOSED_TEXT = { sold: "Sold", rented: "Rented", leased: "Leased", booked: "Booked", withdrawn: "Withdrawn" };
 const CLOSE_LABEL = { rent: "Mark as rented", sale: "Mark as sold", lease: "Mark as leased", bnb: "Stop listing" };
@@ -72,12 +80,15 @@ async function loadFromSupabase() {
     const rv = await sb.from("reviews").select("listing_id,rating").eq("status", "approved").in("listing_id", rows.map(r => r.id));
     (rv.data || []).forEach(x => { const o = ratings.get(x.listing_id) || { sum: 0, n: 0 }; o.sum += x.rating; o.n++; ratings.set(x.listing_id, o); });
   }
+  // Owners' ratings from tenants (rent and lease listings).
+  const ownerRatings = new Map();
+  if (directIds.length) { try { const os = await sb.rpc("owner_rating_summaries", { ids: directIds }); (os.data || []).forEach(x => ownerRatings.set(x.listing_id, x.summary)); } catch (e) {} }
   // Owners who confirmed their phone number with a code.
   let phoneOk = new Set();
   if (rows.length) { try { const pv = await sb.rpc("owner_phone_verified", { ids: rows.map(r => r.id) }); phoneOk = new Set((pv.data || []).map(x => x.id)); } catch (e) {} }
   return rows.map(r => {
     const g = ratings.get(r.id);
-    return Object.assign(rowToListing(r, contacts.get(r.id)), { blocks: blocks.get(r.id) || [], rating: g ? { avg: g.sum / g.n, n: g.n } : null, ownerVerified: phoneOk.has(r.id) });
+    return Object.assign(rowToListing(r, contacts.get(r.id)), { blocks: blocks.get(r.id) || [], rating: g ? { avg: g.sum / g.n, n: g.n } : null, ownerVerified: phoneOk.has(r.id), ownerRating: ownerRatings.get(r.id) || null });
   });
 }
 async function reloadListings() {
@@ -89,12 +100,12 @@ function initSupabase() {
   if (!CONFIG.supabaseUrl || !CONFIG.supabaseKey || typeof window.supabase === "undefined") return;
   sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey);
   $("postBtn").hidden = false;
-  sb.auth.getSession().then(({ data }) => { session = data.session; return refreshAdmin(); }).then(() => { updateFab(); remindExpiring(); }).catch(() => {});
+  sb.auth.getSession().then(({ data }) => { session = data.session; return refreshAdmin(); }).then(() => { updateFab(); remindExpiring(); loadMyProfile(); }).catch(() => {});
   sb.auth.onAuthStateChange((event, s) => {
     session = s;
     // Opened from a "reset password" email: ask for the new password straight away.
     if (event === "PASSWORD_RECOVERY") setTimeout(viewNewPassword, 0);
-    setTimeout(() => { refreshAdmin().then(updateFab).catch(() => {}); }, 0);
+    setTimeout(() => { refreshAdmin().then(updateFab).catch(() => {}); if (event === "SIGNED_OUT") myProfile = null; }, 0);
   });
 }
 async function refreshAdmin() {
@@ -113,9 +124,10 @@ function updateFab() {
     Promise.all([
       sb.from("listings").select("id", { count: "exact", head: true }).eq("status", "pending"),
       sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new"),
-      sb.from("reviews").select("id", { count: "exact", head: true }).eq("status", "pending")
-    ]).then(([a, e, rv]) => {
-      const n = (a.count || 0) + (e.count || 0) + ((rv && rv.count) || 0);
+      sb.from("reviews").select("id", { count: "exact", head: true }).eq("status", "pending"),
+      sb.from("person_ratings").select("id", { count: "exact", head: true }).eq("status", "pending")
+    ]).then(([a, e, rv, pp]) => {
+      const n = (a.count || 0) + (e.count || 0) + ((rv && rv.count) || 0) + ((pp && pp.count) || 0);
       if (seq !== fabSeq || pickMode) return; // a newer update is on its way
       b.querySelectorAll(".fab-count").forEach(x => x.remove());
       if (n) { const d = el("span", "fab-count", String(n)); d.setAttribute("aria-label", t("{n} waiting", { n })); b.append(d); }
@@ -143,10 +155,10 @@ function friendlyAuthError(m) {
 }
 const validEmail = s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s).trim());
 
-function viewAuth(mode) {
+function viewAuth(mode, intro) {
   const up = mode === "up";
   const body = openPanel(up ? t("Create account") : t("Sign in"));
-  body.append(el("p", "msg soft", up ? t("Create an owner account to post your property. Posting is free.") : t("Sign in to post and manage your listings.")));
+  body.append(el("p", "msg soft", intro || (up ? t("Create an account to post your property (free) or to rate a rental. Owners and tenants use the same account.") : t("Sign in to post and manage your listings, or to see your ratings."))));
   const email = inp("input", { type: "email", id: "authEmail", autocomplete: "email", inputMode: "email" });
   const pass = inp("input", { type: "password", id: "authPass", autocomplete: up ? "new-password" : "current-password" });
   const msg = el("p", "msg");
@@ -162,14 +174,18 @@ function viewAuth(mode) {
     go.disabled = false; go.textContent = up ? t("Create account") : t("Sign in");
     if (res.error) { say(msg, "err", friendlyAuthError(res.error.message)); return; }
     if (!res.data.session) { say(msg, "ok", t("Check your email to confirm your account, then sign in.")); return; }
-    session = res.data.session; await refreshAdmin(); updateFab(); viewHome();
+    session = res.data.session;
+    const pendingRate = store.get("pendingRate", ""); store.set("pendingRate", "");
+    await refreshAdmin(); updateFab(); await loadMyProfile();
+    if (pendingRate) { afterAuth = null; claimRental(pendingRate); return; }
+    if (afterAuth) { const f = afterAuth; afterAuth = null; f(); } else viewHome();
   });
   const form = el("form", "stack");
   form.addEventListener("submit", e => { e.preventDefault(); go.click(); });
   form.append(fieldOf(t("Email"), email), fieldOf(t("Password"), pass), msg, go);
   body.append(form);
   if (!up) body.append(btnEl(t("Forgot password?"), "btn quiet", () => viewForgot(email.value)));
-  body.append(btnEl(up ? t("I already have an account") : t("Create a new account"), "btn quiet", () => viewAuth(up ? "in" : "up")));
+  body.append(btnEl(up ? t("I already have an account") : t("Create a new account"), "btn quiet", () => viewAuth(up ? "in" : "up", intro)));
   setTimeout(() => email.focus(), 50);
 }
 function viewForgot(prefill) {
@@ -218,7 +234,8 @@ function viewHome() {
   const due = el("p", "note"); due.hidden = true; body.append(due);
   body.append(btnEl(t("Post a property"), "btn wa", startPost));
   const mine = btnEl(t("My listings"), "btn", viewMine);
-  body.append(mine, serviceLink(t("Not sure what price to ask? Get a valuation"), "valuation", null));
+  const rt = btnEl(t("Ratings: tenants and owners"), "btn", viewMyRatings);
+  body.append(mine, rt, serviceLink(t("Not sure what price to ask? Get a valuation"), "valuation", null));
   const soon = new Date(Date.now() + 3 * DAY).toISOString();
   sb.from("listings").select("id").eq("owner_id", session.user.id).eq("status", "active").lt("expires_at", soon)
     .then(({ data, error }) => { if (!error && data && data.length) { due.textContent = t("{n} of your listings need confirming: tap \"Still available\" in My listings, or they leave the map.", { n: data.length }); due.hidden = false; } });
@@ -228,8 +245,8 @@ function viewHome() {
     const rv = btnEl(t("Reviews"), "btn", () => viewReviews("pending"));
     const d = btnEl(t("Dashboard"), "btn", () => viewDashboard(30));
     body.append(b, e, rv, d);
-    sb.from("reviews").select("id", { count: "exact", head: true }).eq("status", "pending")
-      .then(({ count }) => { if (count) rv.textContent = t("Reviews ({n} to check)", { n: count }); });
+    Promise.all([sb.from("reviews").select("id", { count: "exact", head: true }).eq("status", "pending"), sb.from("person_ratings").select("id", { count: "exact", head: true }).eq("status", "pending")])
+      .then(([a, b]) => { const n = (a.count || 0) + ((b && b.count) || 0); if (n) rv.textContent = t("Reviews ({n} to check)", { n }); });
     sb.from("listings").select("id", { count: "exact", head: true }).eq("status", "pending")
       .then(({ count }) => { if (count) b.textContent = t("Review listings ({n} waiting)", { n: count }); });
     sb.from("enquiries").select("id", { count: "exact", head: true }).eq("status", "new")
@@ -1046,6 +1063,157 @@ function viewBookVisit(l) {
   });
   body.append(el("span", "field-label", t("Day")), days, el("span", "field-label", t("Time")), slots, videoRow, who.row, msg, go);
 }
+/* ---- People ratings (tenants and owners rate each other after a rental) ---- */
+async function claimRental(code) {
+  if (!sb) return;
+  if (!session) {
+    store.set("pendingRate", code);
+    viewAuth("up", t("Create a free account (or sign in) to rate your rental. Your ratings build a profile that helps you rent again."));
+    return;
+  }
+  const res = await sb.rpc("claim_rental", { p_code: code });
+  store.set("pendingRate", "");
+  if (res.error) { toast(/already used|not valid/i.test(res.error.message || "") ? t("This link is not valid or was already used.") : t("Could not open the rental. Please try again.")); viewMyRatings(); return; }
+  toast(t("You joined the rental. You can now rate it."));
+  loadMyProfile(); viewMyRatings();
+}
+async function viewMyRatings() {
+  if (!session) { afterAuth = viewMyRatings; viewAuth("in"); return; }
+  const body = openPanel(t("Ratings"));
+  const msg = el("p", "msg soft", t("Loading..."));
+  body.append(msg);
+  const me1 = session.user.id;
+  const [rs, prs] = await Promise.all([
+    sb.from("rentals").select("*").order("created_at", { ascending: false }),
+    sb.from("person_ratings").select("*")
+  ]);
+  await loadMyProfile();
+  if (rs.error || prs.error) { say(msg, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
+  msg.remove();
+  const pr = prs.data || [];
+  // Your tenant profile: summary and the private link to share with owners.
+  const prof = el("section", "docs");
+  prof.append(el("h3", "", t("Your tenant profile")), personSummary(myProfile && myProfile.tenant));
+  const nm = inp("input", { maxLength: 60, value: (myProfile && myProfile.display_name) || "", placeholder: t("Your name as owners see it") });
+  const nmSave = btnEl(t("Save"), "btn small", async () => { const r = await sb.rpc("set_display_name", { p_name: nm.value }); toast(r.error ? t("Could not save. Try again.") : t("Saved.")); });
+  const nr = el("div", "reel-row"); nr.append(fieldOf(t("Name"), nm), nmSave);
+  prof.append(nr);
+  if (myProfile && myProfile.share_code) {
+    const link = appLink("tenant-" + myProfile.share_code);
+    const share = el("a", "btn wa small"); share.append(icon("chat"), document.createTextNode(t("Share my profile on WhatsApp")));
+    share.href = "https://wa.me/?text=" + encodeURIComponent(t("My tenant ratings on {app}:", { app: CONFIG.appName }) + " " + link); share.target = "_blank"; share.rel = "noopener";
+    const copy = btnEl(t("Copy link"), "btn small", () => { try { navigator.clipboard.writeText(link); toast(t("Link copied.")); } catch (e) { toast(link); } });
+    const r2 = el("div", "row"); r2.append(share, copy);
+    prof.append(r2, el("p", "msg soft", t("Only people you send this link to can see your tenant ratings. When you WhatsApp an owner from a rent listing, we add the link for you.")));
+  }
+  if (myProfile && myProfile.owner && myProfile.owner.n) { prof.append(el("span", "field-label", t("As an owner"))); prof.append(personSummary(myProfile.owner)); }
+  body.append(prof);
+
+  const rentals = rs.data || [];
+  body.append(el("h3", "day-head", t("Your rentals")));
+  if (!rentals.length) body.append(el("p", "msg soft", t("When you rent a home through {app}, we send you a link to rate it here.", { app: CONFIG.appName })));
+  rentals.forEach(r => {
+    const asOwner = r.owner_id === me1;
+    const card = el("div", "item");
+    const top = el("div", "row");
+    top.append(el("span", "pill", asOwner ? t("You are the owner") : t("You are the tenant")));
+    if (r.listing_public_id) top.append(el("span", "pill", r.listing_public_id));
+    top.append(el("span", "when", t("Since {date}", { date: dateFmt(r.started_on + "T12:00:00") })));
+    card.append(top, el("h3", "", r.listing_title || ""), el("p", "", asOwner ? t("Tenant: {name}", { name: r.tenant_name || "—" }) : t("Owner: {name}", { name: r.owner_name || "—" })));
+    const mine = pr.find(x => x.rental_id === r.id && x.rater_id === me1);
+    const aboutMe = pr.find(x => x.rental_id === r.id && x.ratee_id === me1);
+    if (mine) {
+      card.append(el("p", "msg soft", t("You rated {stars}", { stars: starsText(mine.stars) }) + " · " + ({ pending: t("waiting for approval"), approved: t("published"), rejected: t("not published") })[mine.status]));
+    } else if (asOwner && !r.tenant_id) {
+      card.append(el("p", "msg soft", t("Waiting for {name} to join with their link.", { name: r.tenant_name || t("the tenant") })));
+    } else {
+      card.append(btnEl(asOwner ? t("Rate your tenant") : t("Rate your owner"), "btn small wa", () => viewRatePerson(r, asOwner ? "tenant" : "owner")));
+    }
+    if (aboutMe) {
+      const d = el("div", "review");
+      const tp = el("div", "review-top");
+      tp.append(el("strong", "", asOwner ? t("Your tenant rated you") : t("Your owner rated you")), el("span", "stars", starsText(aboutMe.stars)));
+      d.append(tp);
+      if (aboutMe.tags && aboutMe.tags.length) { const tl = el("div", "tag-row"); aboutMe.tags.forEach(k => tl.append(el("span", "tag-chip", tagLabel(k)))); d.append(tl); }
+      if (aboutMe.comment) d.append(el("p", "", aboutMe.comment));
+      if (aboutMe.reply) { const rp = el("p", "review-reply owner"); rp.append(el("b", "", t("Your reply") + ": "), document.createTextNode(aboutMe.reply)); d.append(rp); }
+      else {
+        const ta = inp("textarea", { maxLength: 300, placeholder: t("Reply (optional), shown under the rating") });
+        const send = btnEl(t("Post reply"), "btn small", async () => {
+          if (findContacts(ta.value).length) { toast(t("Please don't put phone numbers, emails or links in your reply.")); return; }
+          const res = await sb.rpc("reply_person_rating", { p_id: aboutMe.id, p_reply: ta.value });
+          toast(res.error ? t("Could not save. Try again.") : t("Reply posted.")); if (!res.error) viewMyRatings();
+        });
+        d.append(ta, send);
+      }
+      card.append(d);
+    } else if (mine || r.tenant_id) card.append(el("p", "msg soft", t("Their rating of you appears after you have both rated, or 14 days after they rate.")));
+    body.append(card);
+  });
+  // Joined from a different device? Paste the code from the link.
+  const code = inp("input", { maxLength: 12, placeholder: "AB12CD34" });
+  const join = btnEl(t("Join"), "btn small", () => { if (code.value.trim()) claimRental(code.value.trim()); });
+  const jr = el("div", "reel-row"); jr.append(fieldOf(t("Have a rental code from {app}?", { app: CONFIG.appName }), code), join);
+  body.append(jr, btnEl(t("Back"), "btn quiet", viewHome));
+}
+function viewRatePerson(r, about) {
+  const body = openPanel(about === "tenant" ? t("Rate your tenant") : t("Rate your owner"));
+  body.append(el("p", "msg soft", (r.listing_title || "") + " · " + (about === "tenant" ? (r.tenant_name || "") : (r.owner_name || ""))));
+  let stars = 0;
+  const picker = el("div", "star-pick"); picker.setAttribute("role", "radiogroup"); picker.setAttribute("aria-label", t("Your rating"));
+  const labels = [t("Poor"), t("Fair"), t("Good"), t("Very good"), t("Excellent")];
+  const lab = el("span", "msg soft", t("Tap the stars to rate."));
+  for (let i = 1; i <= 5; i++) {
+    const b = btnEl("★", "star", () => { stars = i; picker.querySelectorAll(".star").forEach((x, k) => { x.classList.toggle("on", k < i); x.setAttribute("aria-checked", String(k + 1 === i)); }); lab.textContent = labels[i - 1]; });
+    b.setAttribute("role", "radio"); b.setAttribute("aria-label", t("{n} stars", { n: i })); b.setAttribute("aria-checked", "false");
+    picker.append(b);
+  }
+  const chosen = new Set();
+  const tags = el("div", "pills");
+  Object.entries(about === "tenant" ? TENANT_TAGS : OWNER_TAGS).forEach(([k, v]) => {
+    const b = btnEl(t(v), "pill-opt", () => { if (chosen.has(k)) chosen.delete(k); else chosen.add(k); b.setAttribute("aria-pressed", String(chosen.has(k))); });
+    b.setAttribute("aria-pressed", "false"); tags.append(b);
+  });
+  const comment = inp("textarea", { maxLength: 300, placeholder: t("Anything else? Keep it fair and factual.") });
+  const msg = el("p", "msg"); msg.setAttribute("role", "alert");
+  const go = btnEl(t("Submit rating"), "btn wa", async () => {
+    if (!stars) { say(msg, "err", t("Choose a star rating.")); return; }
+    if (findContacts(comment.value).length) { say(msg, "err", t("Please don't put phone numbers, emails or links in the review.")); return; }
+    go.disabled = true; say(msg, "soft", t("Sending..."));
+    const res = await sb.from("person_ratings").insert({ rental_id: r.id, about, rater_id: session.user.id, ratee_id: about === "tenant" ? r.tenant_id : r.owner_id,
+      stars, tags: [...chosen], comment: comment.value.trim() || null });
+    if (res.error) { go.disabled = false; say(msg, "err", /duplicate|unique/i.test(res.error.message || "") ? t("You have already rated this rental.") : t("Could not send. Please try again.")); return; }
+    body.textContent = "";
+    body.append(el("p", "msg ok", t("Thank you! {app} checks every rating. It shows once you have both rated, or in 14 days.", { app: CONFIG.appName })), btnEl(t("Done"), "btn", viewMyRatings));
+  });
+  body.append(picker, lab, el("span", "field-label", t("What was true? (tap all that apply)")), tags, fieldOf(t("Comment (optional)"), comment),
+    el("p", "msg soft", t("Ratings are about the rental, not the person's private life. Unfair or abusive ratings are not published.")), msg, go);
+}
+
+/* ---- Tenant profile, opened from a link the tenant shared ---- */
+async function viewTenantProfile(code) {
+  if (!sb) return;
+  const body = openPanel(t("Tenant profile"));
+  const msg = el("p", "msg soft", t("Loading..."));
+  body.append(msg);
+  const res = await sb.rpc("tenant_profile", { p_code: code });
+  if (res.error || !res.data) { say(msg, "err", t("This profile link is not valid.")); return; }
+  const p = res.data;
+  msg.remove();
+  body.append(el("h3", "", p.name), el("p", "msg soft", t("On {app} since {date}", { app: CONFIG.appName, date: dateFmt(p.since, { month: "short", year: "numeric" }) })), personSummary(p.summary));
+  (p.ratings || []).forEach(rv => {
+    const d = el("div", "review");
+    const tp = el("div", "review-top");
+    tp.append(el("strong", "", t("From an owner")), el("span", "review-date", dateFmt(rv.created_at, { month: "short", year: "numeric" })), el("span", "stars", starsText(rv.stars)));
+    d.append(tp);
+    if (rv.tags && rv.tags.length) { const tl = el("div", "tag-row"); rv.tags.forEach(k => tl.append(el("span", "tag-chip", tagLabel(k)))); d.append(tl); }
+    if (rv.comment) d.append(el("p", "", rv.comment));
+    if (rv.reply) { const rp = el("p", "review-reply owner"); rp.append(el("b", "", t("Tenant's reply") + ": "), document.createTextNode(rv.reply)); d.append(rp); }
+    body.append(d);
+  });
+  body.append(el("p", "msg soft", t("Ratings come only from owners who rented to this tenant through {app}, and are checked by us.", { app: CONFIG.appName })), btnEl(t("Done"), "btn", closePanel));
+}
+
 /* ---- Make an offer (sale) ---- */
 function viewOffer(l) {
   const body = openPanel(t("Make an offer"));

@@ -951,8 +951,14 @@ function openListing(id) {
     tx.append(el("span", "owner-label", t("Owner")), el("strong", "", l.ownerName || t("Owner")), el("span", "num", l.ownerPhone));
     who.append(av, tx);
     c.append(who);
+    if (l.ownerRating && l.ownerRating.n) {
+      const orw = el("div", "owner-rating");
+      orw.append(el("span", "owner-label", t("Rated by tenants who rented through {app}", { app: CONFIG.appName })), personSummary(l.ownerRating));
+      c.append(orw);
+    }
     btns.append(
-      waButton(t("WhatsApp"), l.ownerPhone, () => "Hi, I saw your " + l.title + " in " + l.area + " (" + l.id + ") on " + CONFIG.appName + ". Is it still available?", tapped),
+      waButton(t("WhatsApp"), l.ownerPhone, () => "Hi, I saw your " + l.title + " in " + l.area + " (" + l.id + ") on " + CONFIG.appName + ". Is it still available?"
+        + (typeof myProfile !== "undefined" && myProfile && myProfile.tenant && myProfile.tenant.n ? "\nMy tenant ratings on " + CONFIG.appName + ": " + appLink("tenant-" + myProfile.share_code) : ""), tapped),
       callButton(t("Call"), l.ownerPhone, tapped));
   } else {
     // Sale and BnB (and any listing without an owner number): enquiries come to us.
@@ -1034,6 +1040,25 @@ function openListing(id) {
   s.append(c);
   s.hidden = false;
 }
+/* ---- People ratings: tenants and owners rate each other after a rental ---- */
+const TENANT_TAGS = { rent_on_time: "Paid rent on time", clean: "Kept the house clean", easy: "Easy to deal with", left_well: "Left on good terms" };
+const OWNER_TAGS = { deposit: "Returned the deposit fairly", repairs: "Fixed problems quickly", as_listed: "House as shown in the listing", respectful: "Respected privacy" };
+const tagLabel = k => t(TENANT_TAGS[k] || OWNER_TAGS[k] || k);
+const appLink = hash => location.origin + location.pathname + "#" + hash;
+/* "★ 4.6 · 3 rentals" plus the most given tags. */
+function personSummary(sm, kind) {
+  const box = el("div", "person-sum");
+  if (!sm || !sm.n) { box.append(el("span", "msg soft", t("No ratings yet."))); return box; }
+  box.append(el("strong", "", "★ " + Number(sm.stars).toFixed(1) + " · " + (sm.n === 1 ? t("1 rental") : t("{n} rentals", { n: sm.n }))));
+  const tags = Object.entries(sm.tags || {}).sort((a, b) => b[1] - a[1]);
+  if (tags.length) {
+    const tl = el("div", "tag-row");
+    tags.forEach(([k, c]) => tl.append(el("span", "tag-chip", tagLabel(k) + " · " + c)));
+    box.append(tl);
+  }
+  return box;
+}
+
 /* ---- Builder projects (house for sale marked as a new project) ---- */
 function possessionText(v) {
   if (!v) return "";
@@ -1688,6 +1713,7 @@ function viewSettings() {
   } else if (typeof isIOS === "function" && isIOS() && !isStandalone()) {
     body.append(el("span", "field-label", t("Notifications")), el("p", "msg soft", t("On iPhone, install the app first to get notifications.")));
   }
+  if (typeof sb !== "undefined" && sb) body.append(btnEl(session ? t("My account") : t("Sign in (owners and tenants)"), "btn quiet", () => (session ? viewHome() : viewAuth("in"))));
   body.append(btnEl(t("Clear filters"), "btn quiet", () => { filters = emptyFilters(); store.set("filters", filters); refreshAll(); toast(t("Filters cleared.")); }));
   body.append(btnEl(t("About {app}", { app: CONFIG.appName }), "btn quiet", viewAbout));
 }
@@ -1710,6 +1736,9 @@ function viewAbout() {
   if (typeof sb !== "undefined" && sb) Object.keys(SERVICES).forEach(k => sv.append(serviceLink(t(SERVICES[k][0]), k, null)));
   sv.append(el("p", "msg soft", t("Site visits, price negotiation and registration support come with every sale through {app}.", { app: n })));
   body.append(sv);
+  sec(t("Ratings between tenants and owners"),
+    t("After a rental arranged through {app}, the tenant and the owner can rate each other with stars and short tags. Each rating is checked by {app} and appears only after both have rated, or 14 days later.", { app: n }),
+    t("Owners' ratings are shown on their rent and lease listings. A tenant's ratings are private: only people the tenant sends their profile link to can see them. Anyone rated can reply, and can ask us to correct a rating that is wrong."));
   sec(t("Privacy"),
     t("When you post a property we store your email address, the listing details and photos, and your name and phone number."),
     t("Your phone number is shown to visitors only for rent and lease listings. For sales and stays it is seen only by {app}.", { app: n }),

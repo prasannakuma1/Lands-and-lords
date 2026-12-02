@@ -151,6 +151,8 @@ function friendlyAuthError(m) {
   if (/invalid login/i.test(m)) return t("Wrong email or password.");
   if (/email not confirmed/i.test(m)) return t("Please confirm your email first. Check your inbox (and spam folder) for the link.");
   if (/failed to fetch|network|load failed/i.test(m)) return t("Could not reach the server. Check your internet connection and try again.");
+  if (/posted many listings/i.test(m)) return t("You have posted many listings today. Please try again tomorrow or contact us.");
+  if (/too many/i.test(m)) return t("Too many requests today. Please WhatsApp or call us.");
   return m || t("Something went wrong. Please try again.");
 }
 const validEmail = s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s).trim());
@@ -183,6 +185,7 @@ function viewAuth(mode, intro) {
   const form = el("form", "stack");
   form.addEventListener("submit", e => { e.preventDefault(); go.click(); });
   form.append(fieldOf(t("Email"), email), fieldOf(t("Password"), pass), msg, go);
+  if (up) { const tl = btnEl(t("By creating an account you agree to the Terms of use."), "linkish service-link small-note", viewTerms); form.append(tl); }
   body.append(form);
   if (!up) body.append(btnEl(t("Forgot password?"), "btn quiet", () => viewForgot(email.value)));
   body.append(btnEl(up ? t("I already have an account") : t("Create a new account"), "btn quiet", () => viewAuth(up ? "in" : "up", intro)));
@@ -240,6 +243,7 @@ function viewHome() {
   sb.from("listings").select("id").eq("owner_id", session.user.id).eq("status", "active").lt("expires_at", soon)
     .then(({ data, error }) => { if (!error && data && data.length) { due.textContent = t("{n} of your listings need confirming: tap \"Still available\" in My listings, or they leave the map.", { n: data.length }); due.hidden = false; } });
   if (isAdmin) {
+    body.append(btnEl(t("Post for an owner"), "btn", () => { draft = newDraft(); draft.forOwner = true; clearDraftMarker(); viewPost(); }));
     const b = btnEl(t("Review listings"), "btn", () => viewAdmin("pending"));
     const e = btnEl(t("Enquiries"), "btn", () => viewEnquiries("new"));
     const rv = btnEl(t("Reviews"), "btn", () => viewReviews("pending"));
@@ -491,6 +495,7 @@ function viewPost() {
       ? t("Saving sends your changes for approval. The listing is off the map until {app} approves it again.", { app: CONFIG.appName })
       : t("Saving sends your changes for approval."))
     : t("Posting is free. Your listing appears on the map after {app} approves it.", { app: CONFIG.appName })));
+  if (isAdmin && !editing) body.append(el("p", "note", t("Posting for an owner: put the owner's name and phone below. You manage this listing yourself (My listings and Review listings).")));
   const bind = (key, tag, props) => {
     const n = inp(tag, Object.assign({ id: "f_" + key, value: draft[key] || "" }, props));
     n.addEventListener("input", () => { draft[key] = n.value; });
@@ -703,7 +708,7 @@ function viewPost() {
         title: draft.title.trim(), area: draft.area.trim(), lat: draft.lat, lng: draft.lng,
         price: formatPrice(pv, draft.deal, cleanSpecs.price_unit, true), price_value: pv, specs: cleanSpecs,
         details: composeDetails(draft.category, draft.deal, cleanSpecs, true).slice(0, 140), description: draft.description.trim(),
-        video, photos: draft.photos.concat(uploaded.filter(u => !isUploadedVideo(u))).slice(0, MAX_PHOTOS), status: "pending"
+        video, photos: draft.photos.concat(uploaded.filter(u => !isUploadedVideo(u))).slice(0, MAX_PHOTOS), status: isAdmin && draft.publishNow ? "active" : "pending"
       };
       if (draft.category === "land" && draft.boundary && draft.boundary.length >= 3) fields.boundary = draft.boundary;
       else if (editing) fields.boundary = null;
@@ -731,8 +736,8 @@ function viewPost() {
         savedRow = true;
         const con = await withContact(c => sb.from("listing_contacts").insert(Object.assign({ listing_id: res.data.id }, c)));
         if (con.error) throw con.error;
-        notifyListing(res.data.id);
-        posted = { id: res.data.public_id, title: fields.title, area: fields.area };
+        if (fields.status === "active") notifyLive(res.data.id); else notifyListing(res.data.id);
+        posted = { id: res.data.public_id, title: fields.title, area: fields.area, live: fields.status === "active" };
       }
       draft = newDraft(); clearDraftMarker(); reloadListings(); viewDone(editing, posted);
     } catch (e) {
@@ -747,11 +752,11 @@ function viewPost() {
   if (CONFIG.phoneOtp && phoneVerified()) { draft.ownerPhone = "+" + digits(session.user.phone); phoneIn.value = draft.ownerPhone; phoneIn.readOnly = true; }
   body.append(
     two(fieldOf(t("Property type"), cat), fieldOf(t("For"), deal)),
-    fieldOf(t("Title"), bind("title", "input", { maxLength: 80, placeholder: t("e.g. 2 BHK flat, east facing") })),
+    (() => { const n = bind("title", "input", { maxLength: 80, placeholder: t("e.g. 2 BHK flat, east facing") }); return withMic(fieldOf(t("Title"), n), n); })(),
     fieldOf(t("Area and city"), bind("area", "input", { maxLength: 60, placeholder: t("e.g. Madhurawada, Visakhapatnam") })),
     two(fieldOf(t("Price (₹)"), price), priceUnitField), pricePreview,
     el("span", "field-label", t("Details (used by search filters)")), specBox,
-    fieldOf(t("Description"), bind("description", "textarea", { maxLength: 600, placeholder: t("Anything a visitor should know") })),
+    (() => { const n = bind("description", "textarea", { maxLength: 600, placeholder: t("Anything a visitor should know") }); return withMic(fieldOf(t("Description"), n), n); })(),
     el("span", "field-label", t("Video tour (recommended)")),
     ...(CONFIG.videoUploads ? [videoBox, addVideo, videoNote, ytField] : [
       el("p", "msg soft", t("Record a short walk-through on your phone (up to 1½ minutes) and send it to us on WhatsApp. We post it as a reel on our Instagram and add it to your listing.")),
@@ -763,7 +768,15 @@ function viewPost() {
     ...(CONFIG.phoneOtp ? [otpBox(phoneIn)] : []),
     note, el("span", "field-label", t("Location on the map")), locText
   );
-  const r = el("div", "row"); r.append(here, pick); body.append(r, plotBox, msg, send, btnEl(editing ? t("Cancel") : t("Back"), "btn quiet", editing ? viewMine : viewHome));
+  const r = el("div", "row"); r.append(here, pick);
+  const terms = btnEl(t("By posting you confirm the details are true and agree to the Terms of use."), "linkish service-link small-note", viewTerms);
+  let pubRow = null;
+  if (isAdmin && !editing) {
+    const pc = inp("input", { type: "checkbox", checked: !!draft.publishNow });
+    pc.addEventListener("change", () => { draft.publishNow = pc.checked; });
+    pubRow = el("label", "check"); pubRow.append(pc, document.createTextNode(" " + t("Publish straight away (I have checked it)")));
+  }
+  body.append(r, plotBox, ...(pubRow ? [pubRow] : []), terms, msg, send, btnEl(editing ? t("Cancel") : t("Back"), "btn quiet", editing ? viewMine : viewHome));
 }
 /* ---- Plot boundary drawing: tap the corners on the satellite map ---- */
 let drawLayer = null, drawPts = [];
@@ -849,7 +862,7 @@ function viewDone(edited, posted) {
   const body = openPanel(edited ? t("Changes sent") : t("Sent for approval"));
   body.append(el("p", "msg ok", edited
     ? t("Thank you. {app} will check your changes and the listing will be back on the map once approved.", { app: CONFIG.appName })
-    : t("Thank you. {app} will check your listing and it will appear on the map once approved.", { app: CONFIG.appName }) + (posted && posted.id ? " " + t("Your listing ID is {id}.", { id: posted.id }) : "")));
+    : (posted && posted.live ? t("Published. It is live on the map now.") : t("Thank you. {app} will check your listing and it will appear on the map once approved.", { app: CONFIG.appName })) + (posted && posted.id ? " " + t("Your listing ID is {id}.", { id: posted.id }) : "")));
   if (posted && !CONFIG.videoUploads) {
     body.append(el("p", "msg soft", t("Now send us a short video tour of the property on WhatsApp. We will post it on our Instagram and add it to your listing.")));
     body.append(waVideoButton(t("Send video on WhatsApp"), posted));
@@ -1023,6 +1036,7 @@ function contactFields() {
 async function saveRequest(row) {
   const id = (crypto.randomUUID && crypto.randomUUID()) || null;
   const res = await sb.from("enquiries").insert(Object.assign({ id, source: "app", status: "new" }, row));
+  if (res.error && /too many/i.test(res.error.message || "")) toast(t("Too many requests today. Please WhatsApp or call us."));
   if (!res.error) { store.set("me", { name: row.name, phone: row.phone }); notifyAdmin("enquiry", id); }
   return res;
 }
@@ -1333,7 +1347,12 @@ function viewWriteReview(l) {
     if (findContacts(comment.value).length) { say(msg, "err", t("Please don't put phone numbers, emails or links in the review.")); return; }
     go.disabled = true; say(msg, "soft", t("Sending..."));
     const res = await sb.from("reviews").insert({ listing_id: l.uid, rating: stars, comment: comment.value.trim() || null, name: who.name.value.trim(), phone: who.phone.value.trim() });
-    if (res.error) { go.disabled = false; say(msg, "err", t("Could not send. Please try again.")); return; }
+    if (res.error) {
+      go.disabled = false;
+      const em = res.error.message || "";
+      say(msg, "err", /already reviewed/i.test(em) ? t("You have already reviewed this listing.") : /too many/i.test(em) ? t("Too many requests today. Please WhatsApp or call us.") : t("Could not send. Please try again."));
+      return;
+    }
     store.set("me", { name: who.name.value.trim(), phone: who.phone.value.trim() });
     body.textContent = "";
     body.append(el("p", "msg ok", t("Thank you! Your review will appear after {app} checks it.", { app: CONFIG.appName })), btnEl(t("Done"), "btn", closePanel));

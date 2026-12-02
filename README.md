@@ -48,6 +48,11 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - Builder projects (builder, RERA project number, possession, units) with a "New projects only" filter
 - More service requests: tenant police verification, packers and movers, property valuation, NRI help; video-call site visits
 - Two-way ratings between tenants and owners after a rental arranged through the app: invite link, blind until both rate (or 14 days), admin approval, replies; owner summary on rent/lease listings, private shareable tenant profile
+- Google-friendly page for every listing, a listing index and sitemap.xml, rebuilt every 6 hours by GitHub Actions (`scripts/build-pages.mjs`)
+- Weekly encrypted database backup by GitHub Actions (`.github/workflows/backup.yml`)
+- Admin "Post for an owner" with optional instant publishing; voice input for title and description
+- Terms of use page; daily spam limits on enquiries, reviews and new listings
+- "Getting there" on every listing: road distance and drive time from your location or a saved place (free OSRM routing), Google Earth 3D view, and Street View for rent and lease
 
 **Owners**
 - Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)

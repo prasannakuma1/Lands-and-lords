@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://prasannakuma1.github.io/Lands-and-lords/sitemap.xml

@@ -293,7 +293,27 @@ function stageBox(e, after) {
     toast(sel.value === "won" ? t("Congratulations! Deal saved.") : t("Saved.")); updateFab(); after();
   });
   box.append(fieldOf(t("Stage"), sel), money, fieldOf(t("Notes"), notes), save);
+  // Rent and lease: set up ratings between the tenant and the owner.
+  if (cur === "won" && /^(HR|HL|LL)-/.test(e.listing_id || "")) {
+    const rb = btnEl(t("Set up ratings for this rental"), "btn small", async () => {
+      rb.disabled = true;
+      const res = await sb.rpc("create_rental", { p_public_id: e.listing_id, p_tenant_name: e.name });
+      if (res.error) { rb.disabled = false; toast(/No rent or lease/i.test(res.error.message || "") ? t("This listing is not a rent or lease listing.") : t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+      viewRentalInvite(res.data, e);
+    });
+    box.append(rb);
+  }
   return box;
+}
+function viewRentalInvite(d, e) {
+  const body = openPanel(t("Ratings for this rental"));
+  const link = location.origin + location.pathname + "#rate-" + d.code;
+  body.append(el("p", "", t("Send the tenant this link. They create a free account, join the rental and can rate the owner. The owner rates the tenant from My account → Ratings.")),
+    el("p", "msg soft", link));
+  const wt = waButton(t("WhatsApp the tenant"), e.phone, () => "Hi " + e.name + ", welcome to your new home from " + CONFIG.appName + "! After you settle in, please rate your owner here. Good ratings from owners also help you rent again: " + link);
+  body.append(wt);
+  if (d.owner_phone) body.append(waButton(t("WhatsApp the owner"), d.owner_phone, () => "Hi " + (d.owner_name || "") + ", " + e.name + " has rented your " + (e.listing_id || "") + " through " + CONFIG.appName + ". Please rate your tenant in the app: My account > Ratings."));
+  body.append(btnEl(t("Copy link"), "btn quiet", () => { try { navigator.clipboard.writeText(link); toast(t("Link copied.")); } catch (x) { toast(link); } }), btnEl(t("Done"), "btn", () => viewEnquiries("deals")));
 }
 function dealSummary(rows) {
   const box = el("div", "tiles");
@@ -312,12 +332,13 @@ function dealSummary(rows) {
 async function viewReviews(tab) {
   const body = openPanel(t("Reviews"));
   const tabs = el("div", "tabs");
-  [["pending", t("To check")], ["approved", t("Published")], ["rejected", t("Rejected")]].forEach(([k, label]) => {
+  [["pending", t("To check")], ["approved", t("Published")], ["rejected", t("Rejected")], ["people", t("Tenants & owners")]].forEach(([k, label]) => {
     const b = btnEl(label, "tab", () => viewReviews(k)); b.setAttribute("aria-pressed", String(tab === k)); tabs.append(b);
   });
   body.append(tabs);
   const msg = el("p", "msg soft", t("Loading..."));
   body.append(msg);
+  if (tab === "people") { await peopleRatings(body, msg); return; }
   const { data, error } = await sb.from("reviews").select("id,listing_id,rating,comment,name,status,reply,created_at,listings(public_id,title,area)")
     .eq("status", tab).order("created_at", { ascending: false }).limit(100);
   if (error) { say(msg, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
@@ -345,6 +366,33 @@ async function viewReviews(tab) {
     else acts.append(btnEl(t("Save reply"), "btn small", () => set("approved", t("Reply saved."))));
     if (tab !== "rejected") acts.append(btnEl(t("Reject"), "btn small danger", () => set("rejected", t("Review rejected."))));
     if (phones.get(rv.id)) { const c = callButton(t("Call"), phones.get(rv.id)); c.classList.add("small"); acts.append(c); }
+    card.append(acts); body.append(card);
+  });
+  body.append(btnEl(t("Back"), "btn quiet", viewHome));
+}
+
+/* Ratings between tenants and owners, waiting for approval. */
+async function peopleRatings(body, msg) {
+  const { data, error } = await sb.from("person_ratings").select("*,rentals(listing_public_id,listing_title,owner_name,tenant_name)")
+    .eq("status", "pending").order("created_at", { ascending: true }).limit(100);
+  if (error) { say(msg, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
+  msg.textContent = data.length ? t("Publish fair ratings; reject abusive ones or anything about the person's private life. Call both sides if you are unsure.") : t("Nothing here yet.");
+  data.forEach(pr => {
+    const r = (Array.isArray(pr.rentals) ? pr.rentals[0] : pr.rentals) || {};
+    const card = el("div", "item");
+    const top = el("div", "row");
+    if (r.listing_public_id) top.append(el("span", "pill", r.listing_public_id));
+    top.append(el("span", "stars", starsText(pr.stars)), el("span", "when", dateFmt(pr.created_at)));
+    card.append(top, el("h3", "", pr.about === "tenant" ? t("Owner {owner} rated tenant {tenant}", { owner: r.owner_name || "—", tenant: r.tenant_name || "—" }) : t("Tenant {tenant} rated owner {owner}", { owner: r.owner_name || "—", tenant: r.tenant_name || "—" })));
+    if (pr.tags && pr.tags.length) { const tl = el("div", "tag-row"); pr.tags.forEach(k => tl.append(el("span", "tag-chip", tagLabel(k)))); card.append(tl); }
+    if (pr.comment) card.append(el("p", "", pr.comment));
+    const acts = el("div", "row");
+    const set = async (status, ok) => {
+      const res = await sb.from("person_ratings").update({ status }).eq("id", pr.id);
+      if (res.error) { toast(t("Could not update. Try again.")); return; }
+      toast(ok); updateFab(); viewReviews("people");
+    };
+    acts.append(btnEl(t("Publish"), "btn small wa", () => set("approved", t("Rating published."))), btnEl(t("Reject"), "btn small danger", () => set("rejected", t("Rating rejected."))));
     card.append(acts); body.append(card);
   });
   body.append(btnEl(t("Back"), "btn quiet", viewHome));

@@ -164,6 +164,13 @@ If anything fails, take a screenshot and share it.
 
 **More services (leads)**: tenant police verification, packers and movers, property valuation and NRI help also arrive in **Enquiries → New**. Site visits marked **video call** are for buyers living abroad or far away: do the visit on a WhatsApp video call.
 
+**Ratings between tenants and owners (rent and lease)**
+1. When a rental is done, open the lead in **Enquiries**, set **Track this deal → Deal done**, then tap **Set up ratings for this rental**.
+2. Tap **WhatsApp the tenant** (sends them a one-time link) and **WhatsApp the owner**. The tenant creates a free account from the link; the owner rates from **My account → Ratings**.
+3. Ratings arrive in **Reviews → Tenants & owners**. Publish fair ones; reject abuse or anything about private life. A rating shows only after both have rated, or 14 days after it was given.
+4. Owners' ratings show on their rent and lease listings. Tenants' ratings are private: a tenant shares their profile link, and it is added automatically when they WhatsApp an owner from a rent listing.
+5. If someone says a rating is wrong, check with both sides; you can reject it later in Supabase if needed.
+
 **For visitors** (nothing for you to do): sale listings have an **EMI calculator**, every listing has **What's nearby** (schools, hospitals, bus stops, railway stations, beaches, from OpenStreetMap), and **Compare** puts up to 3 properties side by side.
 
 **Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.

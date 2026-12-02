@@ -834,3 +834,203 @@ $$;
 drop trigger if exists enquiries_stage on public.enquiries;
 create trigger enquiries_stage before update on public.enquiries
   for each row execute function public.enquiries_stage();
+
+-- =====================================================================
+-- People ratings: after a rental arranged through you (deal tracker "Deal done"),
+-- the owner rates the tenant and the tenant rates the owner.
+-- - Only real rentals: the admin creates the rental record; the tenant joins it with
+--   a one-time link. Nobody can rate someone they never rented to or from.
+-- - Blind: a rating shows only after both have rated, or 14 days after it was given,
+--   so nobody rates in revenge. The admin approves every rating first.
+-- - Owners' ratings show as a summary on their rent and lease listings. A tenant's
+--   ratings are never public: the tenant shares a private profile link with owners.
+-- =====================================================================
+create table if not exists public.profiles (
+  user_id      uuid primary key references auth.users (id) on delete cascade,
+  display_name text check (char_length(display_name) between 1 and 60),
+  share_code   text not null unique default substr(md5(random()::text || clock_timestamp()::text), 1, 12),
+  created_at   timestamptz not null default now()
+);
+alter table public.profiles enable row level security;
+revoke all on public.profiles from anon, authenticated;
+
+create table if not exists public.rentals (
+  id                uuid primary key default gen_random_uuid(),
+  listing_id        uuid references public.listings (id) on delete set null,
+  listing_public_id text check (char_length(listing_public_id) <= 20),
+  listing_title     text check (char_length(listing_title) <= 120),
+  owner_id          uuid not null references auth.users (id) on delete cascade,
+  owner_name        text check (char_length(owner_name) <= 60),
+  tenant_id         uuid references auth.users (id) on delete set null,
+  tenant_name       text check (char_length(tenant_name) <= 80),
+  invite_code       text not null unique default upper(substr(md5(random()::text || clock_timestamp()::text), 1, 8)),
+  started_on        date not null default current_date,
+  created_at        timestamptz not null default now()
+);
+alter table public.rentals enable row level security;
+do $$
+declare p record;
+begin
+  for p in select policyname, tablename from pg_policies where schemaname = 'public' and tablename in ('rentals', 'person_ratings') loop
+    execute format('drop policy %I on public.%I', p.policyname, p.tablename);
+  end loop;
+end $$;
+create policy "rentals: the owner, the tenant and admins see it" on public.rentals
+  for select to authenticated using (owner_id = auth.uid() or tenant_id = auth.uid() or public.is_admin());
+create policy "rentals: admins remove" on public.rentals for delete to authenticated using (public.is_admin());
+revoke insert, update on public.rentals from anon, authenticated;
+
+create table if not exists public.person_ratings (
+  id         uuid primary key default gen_random_uuid(),
+  rental_id  uuid not null references public.rentals (id) on delete cascade,
+  about      text not null check (about in ('tenant', 'owner')),
+  rater_id   uuid not null references auth.users (id) on delete cascade,
+  ratee_id   uuid not null references auth.users (id) on delete cascade,
+  stars      int  not null check (stars between 1 and 5),
+  tags       text[] not null default '{}' check (tags <@ array['rent_on_time', 'clean', 'easy', 'left_well', 'deposit', 'repairs', 'as_listed', 'respectful']),
+  comment    text check (char_length(comment) <= 300),
+  status     text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  reply      text check (char_length(reply) <= 300),
+  created_at timestamptz not null default now(),
+  unique (rental_id, about)
+);
+create index if not exists person_ratings_ratee_idx on public.person_ratings (ratee_id, about, status);
+alter table public.person_ratings enable row level security;
+
+-- Shown once both sides have rated, or 14 days after this rating was given.
+create or replace function public.rating_revealed(rid uuid, given timestamptz)
+returns boolean language sql stable security definer set search_path = public as $$
+  select given < now() - interval '14 days' or (select count(*) from public.person_ratings where rental_id = rid) >= 2;
+$$;
+grant execute on function public.rating_revealed(uuid, timestamptz) to anon, authenticated;
+
+create policy "person ratings: rate the other side of your own rental" on public.person_ratings
+  for insert to authenticated
+  with check (rater_id = auth.uid() and status = 'pending' and reply is null
+              and exists (select 1 from public.rentals r where r.id = rental_id and r.tenant_id is not null
+                          and ((about = 'tenant' and r.owner_id = auth.uid() and ratee_id = r.tenant_id)
+                            or (about = 'owner' and r.tenant_id = auth.uid() and ratee_id = r.owner_id))));
+create policy "person ratings: yours, revealed ones about you, or as admin" on public.person_ratings
+  for select to authenticated
+  using (rater_id = auth.uid() or public.is_admin()
+         or (ratee_id = auth.uid() and status = 'approved' and public.rating_revealed(rental_id, created_at)));
+create policy "person ratings: admins approve" on public.person_ratings
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy "person ratings: admins delete" on public.person_ratings
+  for delete to authenticated using (public.is_admin());
+
+-- Admin: record a rental arranged through you; returns the tenant's invite code.
+create or replace function public.create_rental(p_public_id text, p_tenant_name text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare l record; c record; code text;
+begin
+  if not public.is_admin() then raise exception 'Only admins can do this.'; end if;
+  select * into l from public.listings where public_id = p_public_id and deal in ('rent', 'lease');
+  if not found then raise exception 'No rent or lease listing with that ID.'; end if;
+  select owner_name, owner_phone into c from public.listing_contacts where listing_id = l.id;
+  insert into public.rentals (listing_id, listing_public_id, listing_title, owner_id, owner_name, tenant_name)
+  values (l.id, l.public_id, l.title, l.owner_id, c.owner_name, left(p_tenant_name, 80))
+  returning invite_code into code;
+  return jsonb_build_object('code', code, 'owner_name', c.owner_name, 'owner_phone', c.owner_phone);
+end;
+$$;
+revoke execute on function public.create_rental(text, text) from public, anon;
+grant execute on function public.create_rental(text, text) to authenticated;
+
+-- Tenant: join the rental from the invite link (once).
+create or replace function public.claim_rental(p_code text)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); rid uuid; tname text;
+begin
+  if uid is null then raise exception 'Sign in first.'; end if;
+  update public.rentals set tenant_id = uid
+   where invite_code = upper(btrim(p_code)) and tenant_id is null and owner_id <> uid
+   returning id, tenant_name into rid, tname;
+  if rid is null then
+    select id into rid from public.rentals where invite_code = upper(btrim(p_code)) and tenant_id = uid;
+    if rid is null then raise exception 'This link is not valid or was already used.'; end if;
+  end if;
+  insert into public.profiles (user_id, display_name) values (uid, nullif(btrim(coalesce(tname, '')), ''))
+  on conflict (user_id) do update set display_name = coalesce(public.profiles.display_name, excluded.display_name);
+  return rid;
+end;
+$$;
+revoke execute on function public.claim_rental(text) from public, anon;
+grant execute on function public.claim_rental(text) to authenticated;
+
+-- The person rated can answer a published rating about them.
+create or replace function public.reply_person_rating(p_id uuid, p_reply text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  update public.person_ratings set reply = nullif(left(btrim(p_reply), 300), '')
+   where id = p_id and ratee_id = auth.uid() and status = 'approved';
+  if not found then raise exception 'You can only answer published ratings about you.'; end if;
+end;
+$$;
+revoke execute on function public.reply_person_rating(uuid, text) from public, anon;
+grant execute on function public.reply_person_rating(uuid, text) to authenticated;
+
+-- Summary of what people said about someone (published, revealed ratings only).
+create or replace function public.person_summary(p_user uuid, p_about text)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'stars', round(avg(pr.stars), 1), 'n', count(*),
+    'tags', (select coalesce(jsonb_object_agg(tag, c), '{}'::jsonb) from (
+               select unnest(p2.tags) as tag, count(*) as c from public.person_ratings p2
+               where p2.ratee_id = p_user and p2.about = p_about and p2.status = 'approved'
+                 and public.rating_revealed(p2.rental_id, p2.created_at) group by 1) x))
+  from public.person_ratings pr
+  where pr.ratee_id = p_user and pr.about = p_about and pr.status = 'approved'
+    and public.rating_revealed(pr.rental_id, pr.created_at);
+$$;
+revoke execute on function public.person_summary(uuid, text) from public, anon, authenticated;
+
+-- Owner ratings for rent and lease listings on the map.
+create or replace function public.owner_rating_summaries(ids uuid[])
+returns table (listing_id uuid, summary jsonb)
+language sql stable security definer set search_path = public as $$
+  select l.id, public.person_summary(l.owner_id, 'owner')
+  from public.listings l
+  where l.id = any(ids) and l.status = 'active' and l.deal in ('rent', 'lease')
+    and (public.person_summary(l.owner_id, 'owner')->>'n')::int > 0;
+$$;
+grant execute on function public.owner_rating_summaries(uuid[]) to anon, authenticated;
+
+-- Your own profile: share code and your tenant rating.
+create or replace function public.my_profile()
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); p record;
+begin
+  if uid is null then return null; end if;
+  insert into public.profiles (user_id) values (uid) on conflict (user_id) do nothing;
+  select * into p from public.profiles where user_id = uid;
+  return jsonb_build_object('share_code', p.share_code, 'display_name', p.display_name,
+                            'tenant', public.person_summary(uid, 'tenant'), 'owner', public.person_summary(uid, 'owner'));
+end;
+$$;
+revoke execute on function public.my_profile() from public, anon;
+grant execute on function public.my_profile() to authenticated;
+
+create or replace function public.set_display_name(p_name text)
+returns void language sql security definer set search_path = public as $$
+  insert into public.profiles (user_id, display_name) values (auth.uid(), nullif(left(btrim(p_name), 60), ''))
+  on conflict (user_id) do update set display_name = excluded.display_name;
+$$;
+revoke execute on function public.set_display_name(text) from public, anon;
+grant execute on function public.set_display_name(text) to authenticated;
+
+-- A tenant's profile, for owners the tenant shared the private link with.
+create or replace function public.tenant_profile(p_code text)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'name', coalesce(p.display_name, 'Tenant'),
+    'since', p.created_at,
+    'summary', public.person_summary(p.user_id, 'tenant'),
+    'ratings', (select coalesce(jsonb_agg(jsonb_build_object('stars', pr.stars, 'tags', pr.tags, 'comment', pr.comment,
+                                                             'reply', pr.reply, 'created_at', pr.created_at) order by pr.created_at desc), '[]'::jsonb)
+                from public.person_ratings pr
+                where pr.ratee_id = p.user_id and pr.about = 'tenant' and pr.status = 'approved'
+                  and public.rating_revealed(pr.rental_id, pr.created_at)))
+  from public.profiles p where p.share_code = p_code;
+$$;
+grant execute on function public.tenant_profile(text) to anon, authenticated;

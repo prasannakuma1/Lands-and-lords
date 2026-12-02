@@ -47,6 +47,7 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - Optional owner phone check by SMS code (OTP), "Phone verified" badge; recently viewed list
 - Builder projects (builder, RERA project number, possession, units) with a "New projects only" filter
 - More service requests: tenant police verification, packers and movers, property valuation, NRI help; video-call site visits
+- Two-way ratings between tenants and owners after a rental arranged through the app: invite link, blind until both rate (or 14 days), admin approval, replies; owner summary on rent/lease listings, private shareable tenant profile
 
 **Owners**
 - Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)

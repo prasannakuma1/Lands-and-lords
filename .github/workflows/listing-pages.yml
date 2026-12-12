@@ -28,7 +28,8 @@ jobs:
       - name: Save if anything changed
         id: save
         run: |
-          git add -A p sitemap.xml robots.txt
+          git add -A p sitemap.xml robots.txt index.html
+          git add -A -- 'google*.html' 2>/dev/null || true
           if git diff --cached --quiet; then echo "changed=no" >> "$GITHUB_OUTPUT"; echo "No changes"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

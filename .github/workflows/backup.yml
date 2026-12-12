@@ -1,7 +1,8 @@
 # Weekly backup of the Supabase database (listings, owners' contacts, enquiries, reviews,
 # ratings, accounts). The repository is public, so the backup is encrypted with your
 # passphrase before it is stored, and kept for 90 days under Actions > this run > Artifacts.
-# Needs two repository secrets (SETUP.md, "Weekly backup"): SUPABASE_DB_URL and BACKUP_PASSPHRASE.
+# Optional: needs two repository secrets (SETUP.md, "Weekly backup"): SUPABASE_DB_URL and BACKUP_PASSPHRASE.
+# Without them it does nothing (no failure emails); use Download backup in the app instead.
 # Photos are not included (they stay in Supabase Storage).
 name: Weekly database backup
 on:
@@ -21,16 +22,18 @@ jobs:
       - name: Check the secrets are set
         run: |
           if [ -z "$DB_URL" ] || [ -z "$PASSPHRASE" ]; then
-            echo "::error::Add the SUPABASE_DB_URL and BACKUP_PASSPHRASE secrets first (see SETUP.md, Weekly backup)."
-            exit 1
+            echo "::notice::Automatic backup is off (no SUPABASE_DB_URL / BACKUP_PASSPHRASE secrets). Use Download backup in the app's Setup & settings, or add the secrets (SETUP.md)."
+            echo "skip=yes" >> "$GITHUB_ENV"
           fi
       - name: Install the PostgreSQL 17 client
+        if: env.skip != 'yes'
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-17 >/dev/null
       - name: Export and encrypt
+        if: env.skip != 'yes'
         run: |
           set -euo pipefail
           umask 077
@@ -44,6 +47,7 @@ jobs:
           shred -u out/*.sql "landsnlords-backup-$d.tar.gz"
           ls -la landsnlords-backup-*.gpg
       - uses: actions/upload-artifact@v4
+        if: env.skip != 'yes'
         with:
           name: database-backup
           path: landsnlords-backup-*.gpg

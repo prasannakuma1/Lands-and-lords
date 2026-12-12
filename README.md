@@ -53,6 +53,7 @@ The whole app is one static page (`index.html`), so it can be hosted anywhere th
 - Admin "Post for an owner" with optional instant publishing; voice input for title and description
 - Terms of use page; daily spam limits on enquiries, reviews and new listings
 - "Getting there" on every listing: road distance and drive time from your location or a saved place (free OSRM routing), Google Earth 3D view, and Street View for rent and lease
+- Admin **Setup & settings**: checklist with progress; Claude and Resend keys saved write-only from the app; business details (phone numbers, RERA, Instagram, featured price) override index.html; one-tap JSON backup; Google verification picked up by the listing pages job
 
 **Owners**
 - Structured details (type, BHK, size, facing, furnishing, approval...) and the price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh)

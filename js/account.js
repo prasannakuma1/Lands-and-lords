@@ -5,6 +5,24 @@ const newDraft = () => ({ id: null, publicId: "", wasStatus: "", photos: [], rem
   boundary: null, surveyNo: "", layoutNo: "" });
 let draft = newDraft();
 let afterAuth = null, myProfile = null;
+/* Business details saved in Setup & settings override the defaults in index.html. */
+const SETTING_MAP = { whatsapp_number: "whatsappNumber", call_number: "callNumber", rera_number: "reraNumber", instagram_url: "instagramUrl", featured_price: "featuredPrice", phone_otp: "phoneOtp" };
+function applySettings(obj) {
+  Object.entries(SETTING_MAP).forEach(([k, c]) => { if (obj && k in obj && obj[k] !== null) CONFIG[c] = obj[k]; });
+}
+applySettings(store.get("settings", {}));
+let settingsReady = Promise.resolve();
+async function loadAppSettings() {
+  if (!sb) return {};
+  try {
+    const { data, error } = await sb.from("app_settings").select("key,value");
+    if (error || !data) return {};
+    const obj = Object.fromEntries(data.map(r => [r.key, r.value]));
+    const pub = Object.fromEntries(Object.keys(SETTING_MAP).filter(k => k in obj).map(k => [k, obj[k]]));
+    store.set("settings", pub); applySettings(pub);
+    return obj;
+  } catch (e) { return {}; }
+}
 /* Your share code and ratings (for the tenant profile link). */
 async function loadMyProfile() {
   if (!sb || !session) { myProfile = null; return; }
@@ -99,6 +117,7 @@ async function reloadListings() {
 function initSupabase() {
   if (!CONFIG.supabaseUrl || !CONFIG.supabaseKey || typeof window.supabase === "undefined") return;
   sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey);
+  settingsReady = loadAppSettings();
   $("postBtn").hidden = false;
   sb.auth.getSession().then(({ data }) => { session = data.session; return refreshAdmin(); }).then(() => { updateFab(); remindExpiring(); loadMyProfile(); }).catch(() => {});
   sb.auth.onAuthStateChange((event, s) => {
@@ -243,6 +262,9 @@ function viewHome() {
   sb.from("listings").select("id").eq("owner_id", session.user.id).eq("status", "active").lt("expires_at", soon)
     .then(({ data, error }) => { if (!error && data && data.length) { due.textContent = t("{n} of your listings need confirming: tap \"Still available\" in My listings, or they leave the map.", { n: data.length }); due.hidden = false; } });
   if (isAdmin) {
+    const su = btnEl(t("Setup & settings"), "btn wa", viewSetup);
+    body.append(su);
+    setupStatus().then(st => { if (st && st.todo) su.textContent = t("Setup & settings ({n} to do)", { n: st.todo }); }).catch(() => {});
     body.append(btnEl(t("Post for an owner"), "btn", () => { draft = newDraft(); draft.forOwner = true; clearDraftMarker(); viewPost(); }));
     const b = btnEl(t("Review listings"), "btn", () => viewAdmin("pending"));
     const e = btnEl(t("Enquiries"), "btn", () => viewEnquiries("new"));

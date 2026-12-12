@@ -398,6 +398,172 @@ async function peopleRatings(body, msg) {
   body.append(btnEl(t("Back"), "btn quiet", viewHome));
 }
 
+/* ---- Setup & settings: everything still to do, done from here ---- */
+async function setupStatus() {
+  const [st, keys, cnt] = await Promise.all([
+    sb.from("app_settings").select("key,value"),
+    sb.rpc("app_secret_status"),
+    sb.from("listings").select("id", { count: "exact", head: true }).eq("status", "active")
+  ]);
+  if (st.error) return null;
+  const S = Object.fromEntries((st.data || []).map(r => [r.key, r.value]));
+  const K = Object.fromEntries(((keys && keys.data) || []).map(r => [r.name, r.hint]));
+  const ck = S.checklist || {};
+  const days = S.last_backup_at ? (Date.now() - new Date(S.last_backup_at)) / DAY : null;
+  const live = cnt.count || 0;
+  const items = {
+    chat: !!K.anthropic_api_key, backup: days !== null && days <= 8, business: !!(S.whatsapp_number && S.call_number),
+    rera: !!S.rera_number, google: !!S.google_verification, listings: live >= 30,
+    token: !!ck.token, advocate: !!ck.advocate
+  };
+  return { S, K, ck, days, live, items, todo: Object.values(items).filter(v => !v).length };
+}
+async function viewSetup() {
+  const body = openPanel(t("Setup & settings"));
+  const msg = el("p", "msg soft", t("Loading..."));
+  body.append(msg);
+  const st = await setupStatus().catch(() => null);
+  if (!st) { say(msg, "err", t("Could not load. Run the latest supabase/schema.sql first.")); body.append(btnEl(t("Back"), "btn quiet", viewHome)); return; }
+  const { S, K, ck, days, live, items } = st;
+  const total = Object.keys(items).length, done = total - st.todo;
+  msg.remove();
+  const bar = el("div", "setup-progress");
+  const fill = el("div"); fill.style.width = Math.round(done / total * 100) + "%"; bar.append(fill);
+  body.append(el("p", "", st.todo ? t("{done} of {total} done. Open each step below; everything can be done from here.", { done, total }) : t("All set up. Well done!")), bar);
+  const saveSetting = async (key, value) => {
+    const res = await sb.from("app_settings").upsert({ key, value, updated_at: new Date().toISOString() });
+    return !res.error;
+  };
+  const card = (ok, title, optional) => {
+    const d = el("details", "setup-step" + (ok ? " ok" : ""));
+    const sm = el("summary");
+    sm.append(el("span", "setup-ico", ok ? "✓" : "○"), el("span", "setup-title", title));
+    if (optional) sm.append(el("span", "pill", t("Optional")));
+    d.append(sm);
+    body.append(d);
+    return d;
+  };
+  const steps = (...lines) => { const ol = el("ol", "install-steps"); lines.forEach(x => ol.append(el("li", "", x))); return ol; };
+  const ext = (label, href) => { const a = el("a", "btn small", label + " ↗"); a.href = href; a.target = "_blank"; a.rel = "noopener"; return a; };
+  const secretRow = (name, label, ph, type) => {
+    const i = inp("input", { type: type || "password", placeholder: K[name] ? t("Saved ({hint}). Paste a new one to change it.", { hint: K[name] }) : ph, autocomplete: "off" });
+    const b = btnEl(t("Save"), "btn small wa", async () => {
+      if (!i.value.trim()) { toast(t("Paste it first.")); return; }
+      b.disabled = true;
+      const res = await sb.rpc("set_app_secret", { p_name: name, p_value: i.value.trim() });
+      b.disabled = false;
+      if (res.error) { toast(t("Could not save. Try again.")); return; }
+      toast(t("Saved.")); viewSetup();
+    });
+    const r = el("div", "reel-row"); r.append(fieldOf(label, i), b);
+    return r;
+  };
+
+  // 1. Chat assistant
+  const c1 = card(items.chat, t("Chat assistant: add your Claude API key"));
+  c1.append(steps(t("Open console.anthropic.com and create an account."), t("Billing: add some credit (pay as you go; start small)."), t("API Keys: Create Key, name it lands-n-lords, and copy it (it starts with sk-ant-)."), t("Paste it below and tap Save. It is stored safely: it is never shown again, only its last 4 characters.")),
+    ext(t("Open Anthropic console"), "https://console.anthropic.com/settings/keys"), secretRow("anthropic_api_key", t("Claude API key"), "sk-ant-..."));
+  const testOut = el("p", "msg soft");
+  c1.append(btnEl(t("Test the assistant"), "btn small", async () => {
+    say(testOut, "soft", t("Asking the assistant... (a new key can take a minute to start working)"));
+    try {
+      const res = await fetch(chatUrl(), { method: "POST", headers: { "Content-Type": "application/json", apikey: CONFIG.supabaseKey, Authorization: "Bearer " + CONFIG.supabaseKey },
+        body: JSON.stringify({ messages: [{ role: "user", content: "Hi, are you working? Reply in one short sentence." }] }) });
+      const j = await res.json().catch(() => ({}));
+      if (j.reply) say(testOut, "ok", "✓ " + t("Working. The assistant replied: {reply}", { reply: j.reply.slice(0, 160) }));
+      else say(testOut, "err", t("Not working yet. Check the key and your Anthropic credit, wait a minute and test again."));
+    } catch (e) { say(testOut, "err", t("Could not reach the assistant. Check your internet connection.")); }
+  }), testOut);
+
+  // 2. Backup
+  const c2 = card(items.backup, days === null ? t("Backup: download your first backup") : days < 1 ? t("Backup: done today") : t("Backup: last one {n} days ago", { n: Math.floor(days) }));
+  c2.append(el("p", "", t("Downloads everything in the database (listings, owners' contacts, enquiries, reviews, ratings, accounts) as one file. Do it every week and keep the file in your Google Drive. It has phone numbers: never share it.")));
+  c2.append(btnEl(t("Download backup now"), "btn small wa", async ev => {
+    const b = ev.currentTarget; b.disabled = true;
+    const res = await sb.rpc("admin_export");
+    b.disabled = false;
+    if (res.error) { toast(t("Could not create the backup. Try again.")); return; }
+    const blob = new Blob([JSON.stringify(res.data, null, 1)], { type: "application/json" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "landsnlords-backup-" + todayStr() + ".json";
+    document.body.append(a); a.click(); a.remove();
+    await saveSetting("last_backup_at", new Date().toISOString());
+    toast(t("Backup downloaded. Move it to your Google Drive.")); viewSetup();
+  }));
+
+  // 3. Business details
+  const c3 = card(items.business && items.rera, t("Business details: phone numbers, RERA, Instagram, featured price"));
+  const f = (key, label, ph, val) => { const i = inp("input", { value: val != null ? val : "", placeholder: ph }); i.dataset.key = key; return fieldOf(label, i); };
+  const bx = el("div", "stack");
+  bx.append(
+    f("whatsapp_number", t("WhatsApp number for buyers and guests"), "917780602824", S.whatsapp_number || CONFIG.whatsappNumber),
+    f("call_number", t("Call number"), "+917780602824", S.call_number || CONFIG.callNumber),
+    f("rera_number", t("AP RERA agent registration number"), "A/VSP/2026/000123", S.rera_number || ""),
+    f("instagram_url", t("Instagram page link"), "https://www.instagram.com/yourpage/", S.instagram_url || ""),
+    f("featured_price", t("Featured listing price (30 days)"), "₹499", S.featured_price || ""));
+  const bm = el("p", "msg"); bm.setAttribute("role", "alert");
+  const bs = btnEl(t("Save details"), "btn small wa", async () => {
+    const v = {}; bx.querySelectorAll("input").forEach(i => { v[i.dataset.key] = i.value.trim(); });
+    const wa = digits(v.whatsapp_number), cl = digits(v.call_number);
+    if (wa.length < 10 || cl.length < 10) { say(bm, "err", t("Enter both phone numbers (10 digits, or with 91 in front).")); return; }
+    v.whatsapp_number = wa.length === 10 ? "91" + wa : wa;
+    v.call_number = "+" + (cl.length === 10 ? "91" + cl : cl);
+    if (v.instagram_url && !/^https:\/\/(www\.)?instagram\.com\//i.test(v.instagram_url)) { say(bm, "err", t("The Instagram link should start with https://www.instagram.com/")); return; }
+    if (findContacts(v.featured_price).length) { say(bm, "err", t("Featured price: just the amount, e.g. ₹499.")); return; }
+    bs.disabled = true;
+    let ok = true;
+    for (const [k, val] of Object.entries(v)) ok = (await saveSetting(k, val)) && ok;
+    bs.disabled = false;
+    if (!ok) { say(bm, "err", t("Could not save. Try again.")); return; }
+    await loadAppSettings(); toast(t("Saved. The app uses the new details now.")); viewSetup();
+  });
+  c3.append(bx, el("p", "msg soft", t("The numbers are used on sale and BnB listings, in the chat and on the About page. The RERA number appears on sale listings once you add it.")), bm, bs);
+
+  // 4. Google
+  const c4 = card(items.google, t("Google: get found in search"));
+  const site = location.origin + location.pathname;
+  const gi = inp("input", { value: typeof S.google_verification === "string" ? S.google_verification : "", placeholder: '<meta name="google-site-verification" content="...">' });
+  c4.append(steps(t("Open Google Search Console and sign in with your Google account."), t("Add property, choose URL prefix and paste this address: {url}", { url: site }), t("Choose the HTML tag method, copy the tag and paste it below, then tap Save."), t("Wait up to 6 hours (the listing pages update 4 times a day), then tap Verify in Search Console."), t("In Search Console open Sitemaps, type sitemap.xml and tap Submit.")),
+    ext(t("Open Search Console"), "https://search.google.com/search-console"));
+  const gr = el("div", "reel-row"); gr.append(fieldOf(t("Verification tag from Google"), gi), btnEl(t("Save"), "btn small wa", async () => {
+    if (!(await saveSetting("google_verification", gi.value.trim()))) { toast(t("Could not save. Try again.")); return; }
+    toast(t("Saved. It goes live with the next listing pages update (within 6 hours).")); viewSetup();
+  }));
+  c4.append(gr);
+
+  // 5. Listings
+  const c5 = card(items.listings, t("Listings: {n} live (aim for 30 or more before you advertise)", { n: live }));
+  c5.append(el("p", "msg soft", t("Owners can post themselves, or you can post for them with photos from WhatsApp and the 🎤 button.")),
+    btnEl(t("Post for an owner"), "btn small wa", () => { draft = newDraft(); draft.forOwner = true; clearDraftMarker(); viewPost(); }));
+
+  // 6. Things done outside the app: tick them off here.
+  const tick = (key, ok, title, extra, optional) => {
+    const c = card(ok, title, optional);
+    if (extra) c.append(...extra);
+    const cb = inp("input", { type: "checkbox", checked: !!ck[key] });
+    cb.addEventListener("change", async () => { const next = Object.assign({}, ck, { [key]: cb.checked }); if (await saveSetting("checklist", next)) viewSetup(); else toast(t("Could not save. Try again.")); });
+    const lab = el("label", "check"); lab.append(cb, document.createTextNode(" " + t("Done"))); c.append(lab);
+  };
+  tick("token", items.token, t("Delete the Supabase access token used during setup"), [el("p", "", t("It gives full access to your database and was shared in chat. Delete it: Supabase, your profile picture, Account preferences, Access Tokens."))], false);
+  const tokLink = body.lastChild; tokLink.insertBefore(ext(t("Open Access Tokens"), "https://supabase.com/dashboard/account/tokens"), tokLink.querySelector("label"));
+  tick("advocate", items.advocate, t("Advocate checks the commission agreement and Terms of use"), [btnEl(t("Read the Terms of use"), "btn small", viewTerms)], false);
+  tick("partners", !!ck.partners, t("Service partners: home loan, advocate, packers and movers, stamp paper"), [el("p", "msg soft", t("Agree a referral fee with each. Their requests arrive in Enquiries."))], true);
+  tick("domain", !!ck.domain, t("Your own web address (about ₹800 a year)"), [el("p", "msg soft", t("Buy it (GoDaddy, Hostinger...), then tell Claude the name: the switch takes a few minutes. Needed before the Play Store."))], true);
+
+  // 7. Email alerts (optional)
+  const c7 = card(!!(K.resend_api_key && K.alert_email), t("Email alerts for new leads"), true);
+  c7.append(steps(t("Create a free account at resend.com with the email where you want alerts."), t("API Keys: Create API Key, copy it (it starts with re_)."), t("Paste the key and that same email below.")),
+    ext(t("Open Resend"), "https://resend.com/api-keys"), secretRow("resend_api_key", t("Resend API key"), "re_..."), secretRow("alert_email", t("Your email for alerts"), "you@gmail.com", "email"));
+
+  // 8. Owner phone check by SMS (optional)
+  const c8 = card(!!S.phone_otp, t("Owner phone check by SMS code"), true);
+  const pc = inp("input", { type: "checkbox", checked: !!S.phone_otp });
+  pc.addEventListener("change", async () => { if (await saveSetting("phone_otp", pc.checked)) { await loadAppSettings(); toast(t("Saved.")); } });
+  const pl = el("label", "check"); pl.append(pc, document.createTextNode(" " + t("Ask owners to confirm their phone with a code before posting")));
+  c8.append(el("p", "note", t("Switch this on only after an SMS provider (e.g. Twilio) is connected in Supabase, Authentication, Phone. Otherwise owners cannot post.")), pl);
+
+  body.append(btnEl(t("Back"), "btn quiet", viewHome));
+}
+
 /* ---- dashboard (admin only) ---- */
 async function viewDashboard(days) {
   const body = openPanel(t("Dashboard"));

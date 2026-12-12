@@ -1087,3 +1087,81 @@ end;
 $$;
 drop trigger if exists limit_listings on public.listings;
 create trigger limit_listings before insert on public.listings for each row execute function public.limit_listings();
+
+-- =====================================================================
+-- Setup from the admin panel (My account > Setup & settings)
+-- =====================================================================
+-- Business details shown in the app (WhatsApp and call numbers, RERA number, Instagram,
+-- featured price, Google verification...) and your setup checklist. Everyone can read
+-- them (the app needs them); only admins change them.
+create table if not exists public.app_settings (
+  key        text primary key check (key ~ '^[a-z_]{2,40}$'),
+  value      jsonb not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.app_settings enable row level security;
+do $$
+declare p record;
+begin
+  for p in select policyname from pg_policies where schemaname = 'public' and tablename = 'app_settings' loop
+    execute format('drop policy %I on public.app_settings', p.policyname);
+  end loop;
+end $$;
+create policy "settings: everyone reads" on public.app_settings for select using (true);
+create policy "settings: admins add" on public.app_settings for insert to authenticated with check (public.is_admin());
+create policy "settings: admins change" on public.app_settings for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy "settings: admins remove" on public.app_settings for delete to authenticated using (public.is_admin());
+
+-- Keys (Claude API key, Resend key, alert email) saved from the admin panel. Write-only:
+-- they go into app_keys, which only the server can read; the app shows just the last 4 characters.
+create or replace function public.set_app_secret(p_name text, p_value text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Only admins can do this.'; end if;
+  if p_name not in ('anthropic_api_key', 'resend_api_key', 'alert_email') then raise exception 'Unknown setting.'; end if;
+  if nullif(btrim(coalesce(p_value, '')), '') is null then
+    delete from public.app_keys where name = p_name;
+  else
+    insert into public.app_keys (name, value) values (p_name, btrim(p_value))
+    on conflict (name) do update set value = excluded.value;
+  end if;
+end;
+$$;
+revoke execute on function public.set_app_secret(text, text) from public, anon;
+grant execute on function public.set_app_secret(text, text) to authenticated;
+
+create or replace function public.app_secret_status()
+returns table (name text, hint text) language sql stable security definer set search_path = public as $$
+  select k.name, case when k.name = 'alert_email' then k.value else '••••' || right(k.value, 4) end
+  from public.app_keys k
+  where k.name in ('anthropic_api_key', 'resend_api_key', 'alert_email') and public.is_admin();
+$$;
+revoke execute on function public.app_secret_status() from public, anon;
+grant execute on function public.app_secret_status() to authenticated;
+
+-- One-tap backup: everything in the database (except keys) as one file, for admins only.
+create or replace function public.admin_export()
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare out jsonb;
+begin
+  if not public.is_admin() then raise exception 'Only admins can do this.'; end if;
+  select jsonb_build_object(
+    'app', 'Lands n Lords', 'format', 1, 'exported_at', now(),
+    'listings',         (select coalesce(jsonb_agg(x), '[]') from public.listings x),
+    'listing_contacts', (select coalesce(jsonb_agg(x), '[]') from public.listing_contacts x),
+    'enquiries',        (select coalesce(jsonb_agg(x), '[]') from public.enquiries x),
+    'reviews',          (select coalesce(jsonb_agg(x), '[]') from public.reviews x),
+    'bnb_blocks',       (select coalesce(jsonb_agg(x), '[]') from public.bnb_blocks x),
+    'rentals',          (select coalesce(jsonb_agg(x), '[]') from public.rentals x),
+    'person_ratings',   (select coalesce(jsonb_agg(x), '[]') from public.person_ratings x),
+    'profiles',         (select coalesce(jsonb_agg(x), '[]') from public.profiles x),
+    'daily_stats',      (select coalesce(jsonb_agg(x), '[]') from public.daily_stats x),
+    'app_settings',     (select coalesce(jsonb_agg(x), '[]') from public.app_settings x),
+    'admins',           (select coalesce(jsonb_agg(x), '[]') from public.admins x),
+    'accounts',         (select coalesce(jsonb_agg(jsonb_build_object('id', u.id, 'email', u.email, 'phone', u.phone, 'created_at', u.created_at)), '[]') from auth.users u)
+  ) into out;
+  return out;
+end;
+$$;
+revoke execute on function public.admin_export() from public, anon;
+grant execute on function public.admin_export() to authenticated;

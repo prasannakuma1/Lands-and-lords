@@ -105,6 +105,7 @@ async function start() {
   initChat();
   initMap();
   renderChips();
+  await Promise.race([settingsReady, new Promise(r => setTimeout(r, 2500))]);
   listings = await loadListings();
   $("loading").hidden = true;
   renderChips();

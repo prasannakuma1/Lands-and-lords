@@ -81,12 +81,40 @@ async function fetchListings() {
   throw new Error("Could not read listings");
 }
 
+// Settings saved from the admin panel (only the Google verification code is used here).
+async function fetchSettings() {
+  if (process.env.SETTINGS_JSON) return JSON.parse(readFileSync(process.env.SETTINGS_JSON, "utf8"));
+  if (process.env.LISTINGS_JSON) return {};
+  try {
+    const res = await fetch(`${SB_URL}/rest/v1/app_settings?select=key,value`, { headers: { apikey: SB_KEY, Authorization: "Bearer " + SB_KEY } });
+    if (!res.ok) return {};
+    return Object.fromEntries((await res.json()).map(r => [r.key, r.value]));
+  } catch (e) { return {}; }
+}
+const settings = await fetchSettings();
+// Google Search Console verification, pasted in Setup & settings: the whole <meta> tag, just its
+// code (HTML tag method), or the file name google....html (HTML file method).
+{
+  const gv = String(settings.google_verification || "").trim();
+  const file = (gv.match(/google[\w-]+\.html/) || [])[0];
+  const code = (gv.match(/content=["']([^"']+)["']/) || [])[1] || (!file && /^[\w-]{10,120}$/.test(gv) ? gv : "");
+  for (const f of readdirSync(root)) if (/^google[\w-]+\.html$/.test(f) && f !== file) unlinkSync(root + f);
+  if (file) writeFileSync(root + file, "google-site-verification: " + file);
+  let index = readFileSync(root + "index.html", "utf8");
+  const tag = code && /^[\w-]{10,120}$/.test(code) ? `<meta name="google-site-verification" content="${code}">` : "";
+  const had = /<meta name="google-site-verification" content="[^"]*">\n?/;
+  const next = had.test(index) ? index.replace(had, tag ? tag + "\n" : "") : (tag ? index.replace(/(<meta charset="utf-8">\n?)/i, `$1${tag}\n`) : index);
+  if (next !== index) writeFileSync(root + "index.html", next);
+}
+
 const listings = (await fetchListings())
   .filter(l => l.public_id && /^[A-Z]{2}-\d{3,6}$/.test(l.public_id) && (!l.expires_at || new Date(l.expires_at) > new Date()));
 mkdirSync(root + "p", { recursive: true });
 for (const f of readdirSync(root + "p")) if (f.endsWith(".html")) unlinkSync(root + "p/" + f);
 
-const urls = [{ loc: SITE, mod: new Date().toISOString().slice(0, 10) }];
+// Dates only change when a listing does, so the site is not republished for nothing.
+const newest = listings.map(l => (l.updated_at || l.created_at || "").slice(0, 10)).sort().pop() || "";
+const urls = [{ loc: SITE, mod: newest }];
 for (const l of listings) {
   const title = hide(l, l.title), area = hide(l, l.area), pr = price(l), fx = hide(l, facts(l));
   const desc = [label(l) + " in " + area, pr, fx, hide(l, l.description)].filter(Boolean).join(". ").slice(0, 300);
@@ -127,7 +155,7 @@ if (!listings.length) idx += `<p>No live listings right now. <a href="../">Open 
 writeFileSync(root + "p/index.html", page(`Houses and land for rent and sale in Visakhapatnam | ${APP}`,
   `Verified houses for rent, sale and lease, plots and land for sale and lease, and BnB stays in Visakhapatnam. ${listings.length} live listings.`,
   SITE + "p/", SITE + "icons/og-image.jpg", idx, null));
-urls.push({ loc: SITE + "p/", mod: new Date().toISOString().slice(0, 10) });
+urls.push({ loc: SITE + "p/", mod: newest });
 
 writeFileSync(root + "sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">

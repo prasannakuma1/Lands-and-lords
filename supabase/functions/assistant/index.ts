@@ -10,6 +10,9 @@
 //   ALERT_EMAIL         optional, where alerts go (with Resend's free test sender this must be
 //                       the email address you signed up to Resend with)
 //   APP_URL             optional, your app's address, linked from alert emails
+// The Claude key, email-alert settings and business phone can instead be saved from the app
+// (My account > Setup & settings): they are stored in app_keys / app_settings and take
+// priority over the secrets above, so nothing has to be changed in Supabase afterwards.
 // Phone notifications need no setup: the function makes its own signing key the first time
 // and keeps it in the app_keys table (readable only with the server's secret key).
 // Supabase provides SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY itself.
@@ -22,9 +25,9 @@ import { z } from "npm:zod@3.25.76/v4";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const APP = Deno.env.get("APP_NAME") || "Lands n Lords";
-const BUSINESS_PHONE = Deno.env.get("BUSINESS_PHONE") || "";
-const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY") || "";
-const ALERT_EMAIL = Deno.env.get("ALERT_EMAIL") || "";
+const ENV_PHONE = Deno.env.get("BUSINESS_PHONE") || "";
+const ENV_RESEND = Deno.env.get("RESEND_API_KEY") || "";
+const ENV_ALERT = Deno.env.get("ALERT_EMAIL") || "";
 const ALERT_FROM = Deno.env.get("ALERT_FROM") || `${APP} <onboarding@resend.dev>`;
 const APP_URL = Deno.env.get("APP_URL") || "";
 const MODEL = "claude-opus-5-5";
@@ -41,7 +44,36 @@ const noSession = { auth: { persistSession: false, autoRefreshToken: false } };
 const publicDb = createClient(SUPABASE_URL, PUBLIC_KEY, noSession);
 // The secret key is used only to save enquiries and count usage.
 const serverDb = createClient(SUPABASE_URL, SECRET_KEY, noSession);
-const anthropic = new Anthropic(); // reads ANTHROPIC_API_KEY
+
+/* Keys and settings saved from the admin panel (app_keys, app_settings), falling back to
+   the function's secrets. Read at most once a minute. */
+type Live = { claudeKey: string; resendKey: string; alertEmail: string; phone: string };
+let liveCache: { at: number; v: Live } | null = null;
+async function live(): Promise<Live> {
+  if (liveCache && Date.now() - liveCache.at < 60_000) return liveCache.v;
+  const v: Live = { claudeKey: Deno.env.get("ANTHROPIC_API_KEY") || "", resendKey: ENV_RESEND, alertEmail: ENV_ALERT, phone: ENV_PHONE };
+  try {
+    const [k, st] = await Promise.all([
+      serverDb.from("app_keys").select("name,value").in("name", ["anthropic_api_key", "resend_api_key", "alert_email"]),
+      serverDb.from("app_settings").select("key,value").eq("key", "call_number"),
+    ]);
+    for (const r of (k.data || []) as Row[]) {
+      if (!r.value) continue;
+      if (r.name === "anthropic_api_key") v.claudeKey = r.value;
+      if (r.name === "resend_api_key") v.resendKey = r.value;
+      if (r.name === "alert_email") v.alertEmail = r.value;
+    }
+    const cn = ((st.data || []) as Row[])[0];
+    if (cn && typeof cn.value === "string" && cn.value.trim()) v.phone = cn.value.trim();
+  } catch (_) { /* older database: secrets only */ }
+  liveCache = { at: Date.now(), v };
+  return v;
+}
+let claudeClient: Anthropic | null = null, claudeKeyUsed = "";
+function claudeFor(key: string) {
+  if (!claudeClient || key !== claudeKeyUsed) { claudeClient = new Anthropic({ apiKey: key }); claudeKeyUsed = key; }
+  return claudeClient;
+}
 
 const OLD_COLS = "id,public_id,category,deal,title,area,lat,lng,price,details,description,video,photos,verified,reel,created_at";
 const COLS = OLD_COLS + ",price_value,specs";
@@ -54,6 +86,7 @@ async function readListings(build: (q: any) => any) {
 
 /* Email alert to the admin. Optional: does nothing until RESEND_API_KEY and ALERT_EMAIL are set. */
 async function sendAlert(subject: string, lines: string[]) {
+  const { resendKey: RESEND_API_KEY, alertEmail: ALERT_EMAIL } = await live();
   if (!RESEND_API_KEY || !ALERT_EMAIL) return;
   const text = lines.filter(Boolean).join("\n") + (APP_URL ? `\n\nOpen ${APP}: ${APP_URL}` : "");
   try {
@@ -246,7 +279,7 @@ function makeTools(near?: [number, number]) {
   return [searchListings, getListing, saveEnquiry];
 }
 
-const SYSTEM = `You are the assistant on ${APP}, a property website for houses and land around Visakhapatnam, Andhra Pradesh, India. Visitors chat with you while browsing listings on a map. Help them quickly and warmly, like a good local property agent.
+const systemFor = (BUSINESS_PHONE: string) => `You are the assistant on ${APP}, a property website for houses and land around Visakhapatnam, Andhra Pradesh, India. Visitors chat with you while browsing listings on a map. Help them quickly and warmly, like a good local property agent.
 
 What you know: only what the tools return. Never invent listings, prices, availability, documents or legal status. If something is not in the listing, say the team will confirm it.
 
@@ -483,6 +516,9 @@ Deno.serve(async (req) => {
   }
   if (!history.length || history[history.length - 1].role !== "user") return json({ error: "Bad request" }, 400);
 
+  const cfg = await live();
+  if (!cfg.claudeKey) return json({ error: "unavailable" }, 503);
+  const BUSINESS_PHONE = cfg.phone;
   // Daily limit per visitor, so a runaway script cannot run up the API bill.
   const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
   const { data: used } = await serverDb.rpc("assistant_hit", { p_key: ip });
@@ -500,14 +536,14 @@ Deno.serve(async (req) => {
   const messages: Anthropic.Beta.BetaMessageParam[] = page ? [...history, { role: "system", content: page }] : history;
 
   try {
-    const final = await anthropic.beta.messages.toolRunner({
+    const final = await claudeFor(cfg.claudeKey).beta.messages.toolRunner({
       model: MODEL,
       max_tokens: 16000,
       output_config: { effort: "low" }, // chat: quick answers
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default", // if a safety check declines, the API retries on a suitable model
       cache_control: { type: "ephemeral" },
-      system: SYSTEM,
+      system: systemFor(BUSINESS_PHONE),
       tools: makeTools(center as [number, number] | undefined),
       messages,
       max_iterations: 6,

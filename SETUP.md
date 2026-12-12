@@ -5,6 +5,8 @@ Use a laptop or desktop if you can; these dashboards are hard to use on a phone.
 
 Your app's address will be: **https://prasannakuma1.github.io/Lands-and-lords/**
 
+> **Already set up?** Most remaining setup is now done inside the app: sign in, tap **My account → Setup & settings**. It has a checklist with a green tick for each step done: Claude API key (chat), backup download, business details (phone numbers, RERA, Instagram, featured price), Google verification, listings, email alerts and the SMS phone check. You only need the Supabase and GitHub dashboards for the first-time install below.
+
 ---
 
 ## Part A. Put the app online (5 minutes)

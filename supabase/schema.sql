@@ -79,6 +79,9 @@ create table if not exists public.listings (
   updated_at  timestamptz not null default now(),
   constraint land_deals check (category = 'house' or deal in ('sale', 'lease'))
 );
+-- PG / hostel listings (added later): allow the 'pg' deal type on existing databases too.
+alter table public.listings drop constraint if exists listings_deal_check;
+alter table public.listings add constraint listings_deal_check check (deal in ('rent', 'sale', 'lease', 'bnb', 'pg'));
 -- Columns added after the first version of the app
 alter table public.listings add column if not exists review_note text;
 alter table public.listings add column if not exists updated_at timestamptz not null default now();
@@ -161,16 +164,16 @@ returns boolean language sql stable security definer set search_path = public as
     select 1 from public.listings l
     where l.id = lid and l.status = 'active'
       and (l.expires_at is null or l.expires_at > now())
-      and l.deal in ('rent', 'lease')
+      and l.deal in ('rent', 'lease', 'pg')
   );
 $$;
 
 -- How long a listing stays live before the owner must confirm it is still available.
--- null = never expires (BnB stays run continuously until the owner stops them).
+-- null = never expires (BnB stays and PGs run continuously until the owner stops them).
 create or replace function public.listing_lifetime(p_category text, p_deal text)
 returns interval language sql immutable as $$
   select case
-    when p_deal = 'bnb' then null
+    when p_deal in ('bnb', 'pg') then null
     when p_category = 'house' and p_deal = 'rent' then interval '15 days'
     when p_category = 'land' then interval '60 days'
     else interval '30 days'
@@ -259,10 +262,10 @@ begin
     new.exact_lat := old.exact_lat;
     new.exact_lng := old.exact_lng;
   end if;
-  if new.deal in ('rent', 'lease') then
+  if new.deal in ('rent', 'lease', 'pg') then
     new.lat := new.exact_lat;
     new.lng := new.exact_lng;
-  elsif tg_op = 'INSERT' or old.deal in ('rent', 'lease')
+  elsif tg_op = 'INSERT' or old.deal in ('rent', 'lease', 'pg')
         or new.exact_lat is distinct from old.exact_lat or new.exact_lng is distinct from old.exact_lng then
     ang := random() * 2 * pi();
     dist := 200 + random() * 150;
@@ -294,7 +297,7 @@ begin
              round((((p->>1)::float8 - clng) * 111320 * cos(radians(clat)))::numeric, 1),
              round((((p->>0)::float8 - clat) * 110574)::numeric, 1)) order by ord)
       into new.boundary_shape from jsonb_array_elements(new.boundary) with ordinality as e(p, ord);
-    new.boundary_map := case when new.deal in ('rent', 'lease') then new.boundary else null end;
+    new.boundary_map := case when new.deal in ('rent', 'lease', 'pg') then new.boundary else null end;
   end if;
 
   -- Freshness. The clock (re)starts when a listing goes live and when the owner
@@ -648,7 +651,7 @@ begin
     new.created_at := old.created_at;
     new.owner_reply := nullif(btrim(new.owner_reply), '');
     if new.owner_reply is not null
-       and not exists (select 1 from public.listings l where l.id = new.listing_id and l.deal in ('rent', 'lease'))
+       and not exists (select 1 from public.listings l where l.id = new.listing_id and l.deal in ('rent', 'lease', 'pg'))
        and (new.owner_reply ~* '(@|wa\.me|https?://|www\.)' or new.owner_reply ~ '(\d[\s().+-]*){10,}') then
       raise exception 'Please do not put phone numbers, emails or links in your reply.';
     end if;
@@ -925,7 +928,7 @@ returns jsonb language plpgsql security definer set search_path = public as $$
 declare l record; c record; code text;
 begin
   if not public.is_admin() then raise exception 'Only admins can do this.'; end if;
-  select * into l from public.listings where public_id = p_public_id and deal in ('rent', 'lease');
+  select * into l from public.listings where public_id = p_public_id and deal in ('rent', 'lease', 'pg');
   if not found then raise exception 'No rent or lease listing with that ID.'; end if;
   select owner_name, owner_phone into c from public.listing_contacts where listing_id = l.id;
   insert into public.rentals (listing_id, listing_public_id, listing_title, owner_id, owner_name, tenant_name)
@@ -991,7 +994,7 @@ returns table (listing_id uuid, summary jsonb)
 language sql stable security definer set search_path = public as $$
   select l.id, public.person_summary(l.owner_id, 'owner')
   from public.listings l
-  where l.id = any(ids) and l.status = 'active' and l.deal in ('rent', 'lease')
+  where l.id = any(ids) and l.status = 'active' and l.deal in ('rent', 'lease', 'pg')
     and (public.person_summary(l.owner_id, 'owner')->>'n')::int > 0;
 $$;
 grant execute on function public.owner_rating_summaries(uuid[]) to anon, authenticated;
@@ -1165,3 +1168,25 @@ end;
 $$;
 revoke execute on function public.admin_export() from public, anon;
 grant execute on function public.admin_export() to authenticated;
+
+-- =====================================================================
+-- PG / hostel: the owner (or admin) updates how many beds are vacant, any time,
+-- without sending the listing back for approval.
+-- =====================================================================
+create or replace function public.set_pg_beds(lid uuid, beds int)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if beds is null or beds < 0 or beds > 1000 then raise exception 'Enter the number of vacant beds.'; end if;
+  if not exists (select 1 from public.listings
+                 where id = lid and deal = 'pg' and (owner_id = auth.uid() or public.is_admin())) then
+    raise exception 'Only the owner can update this PG.';
+  end if;
+  perform set_config('landsnlords.owner_action', 'on', true);
+  update public.listings
+     set specs = coalesce(specs, '{}'::jsonb) || jsonb_build_object('beds_free', beds, 'beds_at', now())
+   where id = lid;
+  perform set_config('landsnlords.owner_action', '', true);
+end;
+$$;
+revoke execute on function public.set_pg_beds(uuid, int) from public, anon;
+grant execute on function public.set_pg_beds(uuid, int) to authenticated;

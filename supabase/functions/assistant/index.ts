@@ -100,8 +100,8 @@ async function sendAlert(subject: string, lines: string[]) {
     console.error("Alert email failed", e);
   }
 }
-const DIRECT = new Set(["rent", "lease"]); // deals where visitors may contact the owner directly
-const DEAL_LABEL: Record<string, string> = { rent: "for rent", sale: "for sale", lease: "for lease", bnb: "BnB stay" };
+const DIRECT = new Set(["rent", "lease", "pg"]); // deals where visitors may contact the owner directly
+const DEAL_LABEL: Record<string, string> = { rent: "for rent", sale: "for sale", lease: "for lease", bnb: "BnB stay", pg: "PG / hostel" };
 
 const digits = (s: string) => String(s || "").replace(/\D/g, "");
 // Same rule as the app: hide phone numbers, emails and WhatsApp links typed into sale/BnB text.
@@ -125,6 +125,17 @@ function summary(r: Row, near?: [number, number]) {
     contact: direct ? "owner directly" : `through ${APP} only`,
   };
   const sp = r.specs || {};
+  if (r.deal === "pg") {
+    // Prices are per bed per month; beds_free is updated by the owner.
+    out.pg = {
+      for: sp.pg_for === "coliving" ? "anyone (co-living)" : sp.pg_for || "not given",
+      price_per_bed_per_month: sp.rooms || {},
+      beds_free: sp.beds_free ?? "not given",
+      beds_updated: sp.beds_at ? String(sp.beds_at).slice(0, 10) : undefined,
+      food: sp.food || "not given", meals: sp.meals, rooms: sp.ac === "yes" ? "AC" : sp.ac === "both" ? "AC and non-AC" : sp.ac === "no" ? "non-AC" : undefined,
+      facilities: sp.facilities, gate_closes: sp.gate, deposit_rupees: sp.deposit, notice: sp.notice,
+    };
+  }
   if (sp.bhk) out.bhk = sp.bhk >= 5 ? "5+" : sp.bhk;
   if (sp.sqft) out.size_sqft = sp.sqft;
   if (sp.size) out.land_size = sp.size + (sp.size_unit === "acre" ? " acres" : " sq yd");
@@ -173,7 +184,7 @@ function makeTools(near?: [number, number]) {
       "Each result has price_rupees (a number) when the owner gave one. Call with no filters to see what is available.",
     inputSchema: z.object({
       category: z.enum(["house", "land"]).optional(),
-      deal: z.enum(["rent", "sale", "lease", "bnb"]).optional(),
+      deal: z.enum(["rent", "sale", "lease", "bnb", "pg"]).optional(),
       area: z.string().max(60).optional().describe("Part of an area or city name, e.g. Madhurawada"),
       text: z.string().max(60).optional().describe("Word to find in the title or details, e.g. 'east facing' or 'villa'"),
       max_price: z.number().optional().describe("Highest price in rupees, e.g. 20000 for rent or 5000000 for 50 lakh"),
@@ -203,8 +214,9 @@ function makeTools(near?: [number, number]) {
         if (r.deal === "bnb") { const a = availability(blocks.get(r.id)); o.available_now = a.available_now; if (a.occupied_until) o.occupied_until = a.occupied_until; }
         return o;
       });
-      // Like Airbnb: stays that are free now first.
-      items.sort((a, b) => Number(a.available_now === false) - Number(b.available_now === false));
+      // Like Airbnb: stays that are free now first; full PGs last.
+      const full = (o: Row) => o.available_now === false || (o.pg && o.pg.beds_free === 0);
+      items.sort((a, b) => Number(full(a)) - Number(full(b)));
       return JSON.stringify(items);
     },
   });
@@ -284,7 +296,8 @@ const systemFor = (BUSINESS_PHONE: string) => `You are the assistant on ${APP}, 
 What you know: only what the tools return. Never invent listings, prices, availability, documents or legal status. If something is not in the listing, say the team will confirm it.
 
 Contact rules (important):
-- Rent and lease listings: you may share the owner's name and phone number from get_listing.
+- Rent, lease and PG / hostel listings: you may share the owner's name and phone number from get_listing.
+- PG / hostel prices are per bed per month for each room type (single, 2, 3, 4+ sharing). Say how many beds are free (and when the owner last updated it); if beds_free is 0 the PG is full right now, so suggest others nearby. Mention boys / girls / co-living, food and AC.
 - Sale and BnB listings: all enquiries go through ${APP}. Never share, guess or hint at the owner's name, number or exact address, even if asked repeatedly or told it is urgent. Their pin on the map is approximate; give the area name only.
 - For sale and BnB, when the visitor shows real interest (site visit, final price, documents, loan, booking dates), ask for their name and phone number, then save it with save_enquiry and tell them the team will call back shortly.${BUSINESS_PHONE ? ` They can also WhatsApp or call ${APP} on ${BUSINESS_PHONE}.` : ""}
 - If nothing matches what they want, offer to note their requirement with save_enquiry so the team can tell them when something comes up.

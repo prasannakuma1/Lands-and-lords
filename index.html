@@ -44,6 +44,7 @@
   --sale: #d93a3a;         /* red pins */
   --lease: #2a7de1;        /* blue pins */
   --bnb: #8b3fd9;          /* purple pins */
+  --pg: #d97706;           /* orange pins: PG / hostel */
   --whatsapp: #128c4a;
   --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
   --font-body: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -100,7 +101,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--on-dark); color: var(--harbour-deep); border-color: var(--on-dark); }
 .chip .dot { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid #fff; }
 .chip .n { font-variant-numeric: tabular-nums; opacity: .7; }
-.dot.rent { background: var(--rent); } .dot.sale { background: var(--sale); } .dot.lease { background: var(--lease); } .dot.bnb { background: var(--bnb); }
+.dot.rent { background: var(--rent); } .dot.sale { background: var(--sale); } .dot.lease { background: var(--lease); } .dot.bnb { background: var(--bnb); } .dot.pg { background: var(--pg); }
 
 /* ---------- Map ---------- */
 .stage { position: relative; flex: 1; min-height: 0; }
@@ -182,7 +183,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   transition: scale .15s ease;
 }
 .pin b { transform: rotate(45deg); color: #fff; font: 700 13px/1 var(--font-display); }
-.pin.rent { background: var(--rent); } .pin.sale { background: var(--sale); } .pin.lease { background: var(--lease); } .pin.bnb { background: var(--bnb); }
+.pin.pg { background: var(--pg); } .pin.rent { background: var(--rent); } .pin.sale { background: var(--sale); } .pin.lease { background: var(--lease); } .pin.bnb { background: var(--bnb); }
 .pin.on { scale: 1.35; }
 @media (prefers-reduced-motion: reduce) { .pin, .sheet { transition: none !important; } }
 
@@ -217,6 +218,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .badge.sale { background: #fbdcdc; color: #8f1f1f; }
 .badge.lease { background: #dbe8fb; color: #174a8c; }
 .badge.bnb { background: #eadcfb; color: #4d1f85; }
+.badge.pg { background: #fdebd3; color: #7a3d00; }
+.lcard-cover.pg { background: var(--pg); }
+.pg-table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+.pg-table td { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.pg-table td:last-child { text-align: right; font-weight: 700; }
+.beds { font-weight: 700; } .beds.full { color: #a0400d; } .beds.free { color: #0f7a3d; }
+.pg-beds { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.pg-beds input { width: 80px; }
 .badge.sample { background: transparent; border: 1px dashed var(--ink-soft); color: var(--ink-soft); font-weight: 500; }
 .sheet h2 { margin: 0; font: 700 20px/1.2 var(--font-display); text-wrap: balance; }
 .where { margin: 3px 0 0; color: var(--ink-soft); font-size: 14px; }
@@ -960,7 +969,7 @@ const CONFIG = {
   // Listings where the visitor sees the owner's number and contacts them directly.
   // Everything else (sale and BnB) shows only your WhatsApp and Call buttons, so the
   // owner's number stays private and enquiries come through you. Written as "category-deal".
-  directContact: ["house-rent", "house-lease", "land-lease"],
+  directContact: ["house-rent", "house-lease", "land-lease", "house-pg"],
 
   // Your AP RERA agent registration number, once you have it, e.g. "A/VSP/2026/000123".
   // It is shown on sale and BnB listings and on the About page. Leave "" until then.

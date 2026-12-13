@@ -6,7 +6,7 @@ let chatBusy = false, chatFrom = null;
 const chatUrl = () => CONFIG.assistantUrl || (CONFIG.supabaseUrl ? CONFIG.supabaseUrl.replace(/\/$/, "") + "/functions/v1/assistant" : "");
 const chatReady = () => !!(CONFIG.assistant && chatUrl());
 function saveChat() { try { sessionStorage.setItem(CHAT_KEY, JSON.stringify({ listingId: chatState.listingId, msgs: chatState.msgs.slice(-40) })); } catch (e) {} }
-const ID_RE = /\b(?:H[RSLB]|L[SL])-\d{3,6}\b/g;
+const ID_RE = /\b(?:H[RSLBP]|L[SL])-\d{3,6}\b/g;
 function chatBubble(m) {
   const b = el("div", "bubble " + (m.role === "user" ? "me" : "them") + (m.error ? " err" : ""));
   // Listing IDs in replies become links that open the listing.

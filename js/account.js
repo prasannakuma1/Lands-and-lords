@@ -32,7 +32,7 @@ async function loadMyProfile() {
 }
 const STATUS_TEXT = { pending: "Waiting for approval", active: "Live on the map", rejected: "Not approved", closed: "Closed", expired: "Expired" };
 const CLOSED_TEXT = { sold: "Sold", rented: "Rented", leased: "Leased", booked: "Booked", withdrawn: "Withdrawn" };
-const CLOSE_LABEL = { rent: "Mark as rented", sale: "Mark as sold", lease: "Mark as leased", bnb: "Stop listing" };
+const CLOSE_LABEL = { rent: "Mark as rented", sale: "Mark as sold", lease: "Mark as leased", bnb: "Stop listing", pg: "Stop listing" };
 
 /* Columns visitors may read. The real location of sale and BnB listings is in
    hidden columns; owners and admins get it through exact_locations(). */
@@ -429,7 +429,31 @@ function renderSpecFields(box) {
     return fieldOf(label, n);
   };
   const two = (a, b) => { const r = el("div", "two"); r.append(a, b); return r; };
-  if (draft.category === "house") {
+  if (draft.category === "house" && draft.deal === "pg") {
+    // PG / hostel: who for, price per bed for each room type, beds free, food, facilities.
+    box.append(two(select("pg_for", PG_FOR, t("PG for")), number("beds_free", t("Beds free now"), "4")));
+    sp.rooms = sp.rooms || {};
+    const rg = el("div", "two");
+    Object.entries(SHARING).forEach(([k, v]) => {
+      const n = inp("input", { id: "f_room_" + k, inputMode: "numeric", value: sp.rooms[k] || "", placeholder: "₹" });
+      n.addEventListener("input", () => { n.value = n.value.replace(/[^\d]/g, ""); const x = num(n.value); if (x) sp.rooms[k] = x; else delete sp.rooms[k]; });
+      rg.append(fieldOf(t(v), n));
+    });
+    box.append(el("span", "field-label", t("Price per bed per month (fill the room types you have)")), rg);
+    box.append(two(select("food", PG_FOOD, t("Food")), select("ac", PG_AC, t("Rooms"))));
+    const ticks = (key, obj, label) => {
+      const have = new Set(sp[key] || []);
+      const g = el("div", "pills");
+      Object.entries(obj).forEach(([k, v]) => {
+        const b = btnEl(t(v), "pill-opt", () => { if (have.has(k)) have.delete(k); else have.add(k); b.setAttribute("aria-pressed", String(have.has(k))); sp[key] = Object.keys(obj).filter(x => have.has(x)); if (!sp[key].length) delete sp[key]; });
+        b.setAttribute("aria-pressed", String(have.has(k))); g.append(b);
+      });
+      const w = el("div", "fgroup"); w.append(el("span", "field-label", label), g); return w;
+    };
+    box.append(ticks("meals", MEALS, t("Meals included")), ticks("facilities", PG_FACILITIES, t("Facilities")));
+    const txt = (key, label, ph) => { const n = inp("input", { id: "f_" + key, maxLength: 30, value: sp[key] || "", placeholder: ph }); n.addEventListener("input", () => { sp[key] = n.value.trim() || undefined; }); return fieldOf(label, n); };
+    box.append(two(txt("gate", t("Gate closes at"), t("e.g. 10:30 PM")), number("deposit", t("Deposit (₹)"), "10000")), txt("notice", t("Notice period"), t("e.g. 1 month")));
+  } else if (draft.category === "house") {
     box.append(two(select("kind", HOUSE_KINDS, t("House type")), select("bhk", Object.fromEntries(BHKS.map(b => [b, b >= 5 ? "5+ BHK" : b + " BHK"])), t("Bedrooms (BHK)"))));
     box.append(two(number("sqft", t("Built-up size (sq ft)"), "1050"), select("facing", FACING, t("Facing"))));
     if (draft.deal !== "sale") box.append(select("furnishing", FURNISHING, t("Furnishing")));
@@ -549,12 +573,14 @@ function viewPost() {
   };
   // Price as a number; the app writes it out (₹14,000 / month, ₹78 Lakh...).
   const price = inp("input", { id: "f_price", type: "text", inputMode: "numeric", value: draft.priceValue || "" });
+  const priceField = fieldOf(t("Price (₹)"), price);
   const priceUnit = inp("select", { id: "f_price_unit" });
   optionsOf(priceUnit, { lump: "One-time lease amount", month: "Per month" });
   const priceUnitField = fieldOf(t("Lease price is"), priceUnit);
   const pricePreview = el("p", "msg soft");
   const showPrice = () => {
     const v = num(price.value);
+    if (draft.deal === "pg") { pricePreview.textContent = t("Visitors see \"from\" your lowest bed price below."); return; }
     pricePreview.textContent = v ? t("Shown as: {price}", { price: formatPrice(v, draft.deal, draft.specs.price_unit) }) : ({ rent: t("Monthly rent in rupees, e.g. 14000"), sale: t("Total price in rupees, e.g. 7800000 for 78 lakh"), lease: t("Amount in rupees"), bnb: t("Price per night in rupees, e.g. 2800") })[draft.deal];
   };
   price.addEventListener("input", () => { price.value = price.value.replace(/[^\d]/g, ""); draft.priceValue = price.value; showPrice(); });
@@ -566,6 +592,7 @@ function viewPost() {
     deals.forEach(d => deal.append(Object.assign(el("option", "", d === "bnb" ? t("BnB stay (per night)") : t(DEALS[d].label)), { value: d })));
     deal.value = draft.deal;
     priceUnitField.hidden = draft.deal !== "lease";
+    priceField.hidden = draft.deal === "pg";
     if (draft.deal === "lease") { draft.specs.price_unit = draft.specs.price_unit || "lump"; priceUnit.value = draft.specs.price_unit; } else delete draft.specs.price_unit;
     note.textContent = isDirect(draft)
       ? t("Your name and phone number are shown on your listing, so people can call or WhatsApp you.")
@@ -679,12 +706,21 @@ function viewPost() {
     say(msg, "", "");
     const fail = m => say(msg, "err", m);
     const sp = draft.specs;
-    const pv = num(draft.priceValue);
+    let pv = num(draft.priceValue);
+    const isPg = draft.deal === "pg";
+    if (isPg) {
+      if (!sp.pg_for) return fail(t("Choose who the PG is for."));
+      const rooms = pgRooms(sp);
+      if (!rooms.length) return fail(t("Enter the price per bed for at least one room type."));
+      if (sp.beds_free == null) return fail(t("Enter how many beds are free now (0 if full)."));
+      pv = Math.min(...rooms.map(k => Number(sp.rooms[k])));
+      sp.beds_at = new Date().toISOString();
+    }
     if (!draft.title.trim()) return fail(t("Enter a title."));
     if (!draft.area.trim()) return fail(t("Enter the area and city, for example Madhurawada, Visakhapatnam."));
     if (!pv || pv < 100) return fail(t("Enter the price in rupees (numbers only)."));
-    if (!sp.kind) return fail(draft.category === "house" ? t("Choose the house type.") : t("Choose the land type."));
-    if (draft.category === "house" && !sp.bhk && sp.kind !== "portion") return fail(t("Choose the number of bedrooms (BHK)."));
+    if (!isPg && !sp.kind) return fail(draft.category === "house" ? t("Choose the house type.") : t("Choose the land type."));
+    if (!isPg && draft.category === "house" && !sp.bhk && sp.kind !== "portion") return fail(t("Choose the number of bedrooms (BHK)."));
     if (draft.category === "land" && !sp.size) return fail(t("Enter the land size."));
     if (sp.project && !(sp.builder || "").trim()) return fail(t("Enter the builder's name."));
     if (draft.lat == null) return fail(t("Set the location of the property on the map."));
@@ -776,7 +812,7 @@ function viewPost() {
     two(fieldOf(t("Property type"), cat), fieldOf(t("For"), deal)),
     (() => { const n = bind("title", "input", { maxLength: 80, placeholder: t("e.g. 2 BHK flat, east facing") }); return withMic(fieldOf(t("Title"), n), n); })(),
     fieldOf(t("Area and city"), bind("area", "input", { maxLength: 60, placeholder: t("e.g. Madhurawada, Visakhapatnam") })),
-    two(fieldOf(t("Price (₹)"), price), priceUnitField), pricePreview,
+    two(priceField, priceUnitField), pricePreview,
     el("span", "field-label", t("Details (used by search filters)")), specBox,
     (() => { const n = bind("description", "textarea", { maxLength: 600, placeholder: t("Anything a visitor should know") }); return withMic(fieldOf(t("Description"), n), n); })(),
     el("span", "field-label", t("Video tour (recommended)")),
@@ -800,6 +836,25 @@ function viewPost() {
   }
   body.append(r, plotBox, ...(pubRow ? [pubRow] : []), terms, msg, send, btnEl(editing ? t("Cancel") : t("Back"), "btn quiet", editing ? viewMine : viewHome));
 }
+/* PG: update vacant beds in one tap (no re-approval). */
+function bedsControl(r, after) {
+  const bx = el("div", "pg-beds");
+  const cur = (r.specs || {}).beds_free;
+  const n = inp("input", { type: "number", min: 0, max: 1000, inputMode: "numeric", value: cur != null ? cur : "" });
+  const b = btnEl(t("Update beds"), "btn small wa", async () => {
+    const v = parseInt(n.value, 10);
+    if (!(v >= 0)) { toast(t("Enter how many beds are free now (0 if full).")); return; }
+    b.disabled = true;
+    const res = await sb.rpc("set_pg_beds", { lid: r.id, beds: v });
+    b.disabled = false;
+    if (res.error) { toast(t("Could not update. Run the latest supabase/schema.sql first.")); return; }
+    toast(v > 0 ? t("Saved: {n} beds free.", { n: v }) : t("Saved: shown as full."));
+    reloadListings(); if (after) after();
+  });
+  bx.append(el("span", "field-label", "🛏 " + t("Beds free now")), n, b);
+  return bx;
+}
+
 /* ---- Plot boundary drawing: tap the corners on the satellite map ---- */
 let drawLayer = null, drawPts = [];
 function renderDraw() {
@@ -973,6 +1028,7 @@ async function viewMine() {
     }
     const featured = isFeatured({ featuredUntil: r.featured_until });
     if (featured && r.status === "active" && !expired) card.append(el("p", "msg ok", "★ " + t("Featured until {date}: shown first and highlighted on the map.", { date: dateFmt(r.featured_until) })));
+    if (r.deal === "pg" && (r.status === "active" || r.status === "pending")) card.append(bedsControl(r, viewMine));
     const life = lifeText(r);
     const urgent = r.status === "active" && r.expires_at && new Date(r.expires_at) - Date.now() <= 3 * DAY;
     if (life) card.append(el("p", urgent ? "note" : "msg soft", life));

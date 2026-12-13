@@ -5,10 +5,11 @@ const DEALS = {
   rent:  { label: "For rent",  chip: "Rent",  letter: "R" },
   sale:  { label: "For sale",  chip: "Sale",  letter: "S" },
   lease: { label: "For lease", chip: "Lease", letter: "L" },
-  bnb:   { label: "BnB stay",  chip: "BnB",   letter: "B" }
+  bnb:   { label: "BnB stay",  chip: "BnB",   letter: "B" },
+  pg:    { label: "PG / Hostel", chip: "PG",  letter: "P" }
 };
 const CATS = {
-  house: { label: "Houses", one: "House", deals: ["rent", "sale", "lease", "bnb"] },
+  house: { label: "Houses", one: "House", deals: ["rent", "sale", "lease", "bnb", "pg"] },
   land:  { label: "Lands",  one: "Land",  deals: ["sale", "lease"] }
 };
 /* Structured details owners pick from; visitors filter on them. */
@@ -43,8 +44,18 @@ function landSizeAlso(sp) {
 }
 /* How long a live listing stays up before the owner must confirm it (matches listing_lifetime
    in supabase/schema.sql). null = BnB stays run continuously until the owner stops them. */
-const LIFETIME_DAYS = (category, deal) => deal === "bnb" ? null : category === "house" && deal === "rent" ? 15 : category === "land" ? 60 : 30;
-const CLOSE_REASON = { rent: "rented", sale: "sold", lease: "leased", bnb: "withdrawn" };
+const LIFETIME_DAYS = (category, deal) => deal === "bnb" || deal === "pg" ? null : category === "house" && deal === "rent" ? 15 : category === "land" ? 60 : 30;
+const CLOSE_REASON = { rent: "rented", sale: "sold", lease: "leased", bnb: "withdrawn", pg: "withdrawn" };
+/* PG / hostel details. Prices are per bed per month. */
+const PG_FOR = { boys: "Boys", girls: "Girls", coliving: "Co-living (anyone)" };
+const SHARING = { single: "Single room", double: "2 sharing", triple: "3 sharing", four: "4+ sharing" };
+const PG_FOOD = { none: "No food", veg: "Veg food", nonveg: "Veg and non-veg food" };
+const MEALS = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner" };
+const PG_AC = { no: "Non-AC", yes: "AC", both: "AC and non-AC rooms" };
+const PG_FACILITIES = { wifi: "Wi-Fi", laundry: "Laundry", housekeeping: "Room cleaning", power: "Power backup", hotwater: "Hot water",
+  bath: "Attached bathroom", cctv: "CCTV", warden: "Warden / security", parking: "Parking", study: "Study room", gym: "Gym" };
+const pgRooms = sp => Object.keys(SHARING).filter(k => sp && sp.rooms && Number(sp.rooms[k]) > 0);
+const bedsFree = l => (l.deal === "pg" && l.specs && l.specs.beds_free != null && l.specs.beds_free !== "") ? Number(l.specs.beds_free) : null;
 
 const isDirect = l => CONFIG.directContact.includes(l.category + "-" + l.deal);
 const $ = id => document.getElementById(id);
@@ -140,6 +151,7 @@ function formatPrice(value, deal, unit, english) {
   if (!(value > 0)) return "";
   if (deal === "rent") return inr(value) + " " + tr("/ month");
   if (deal === "bnb") return inr(value) + " " + tr("/ night");
+  if (deal === "pg") return tr("from {price} / bed / month", { price: inr(value) });
   if (deal === "lease") return unit === "month" ? inr(value) + " " + tr("/ month") : shortInr(value, tr) + " " + tr("lease");
   return shortInr(value, tr);
 }
@@ -148,7 +160,13 @@ function composeDetails(category, deal, sp, english) {
   const tr = english ? en : t;
   sp = sp || {};
   const parts = [];
-  if (category === "house") {
+  if (category === "house" && deal === "pg") {
+    if (PG_FOR[sp.pg_for]) parts.push(tr(PG_FOR[sp.pg_for]));
+    const rooms = pgRooms(sp);
+    if (rooms.length) parts.push(rooms.map(k => tr(SHARING[k])).join(", "));
+    if (PG_FOOD[sp.food]) parts.push(tr(PG_FOOD[sp.food]));
+    if (PG_AC[sp.ac]) parts.push(tr(PG_AC[sp.ac]));
+  } else if (category === "house") {
     if (sp.project) parts.push(sp.builder ? tr("New project by {builder}", { builder: sp.builder }) : tr("New project"));
     if (sp.bhk) parts.push(sp.bhk >= 5 ? "5+ BHK" : sp.bhk + " BHK");
     if (sp.kind && HOUSE_KINDS[sp.kind]) parts.push(tr(HOUSE_KINDS[sp.kind]));
@@ -259,6 +277,11 @@ function occupiedUntil(l) {
 }
 const fmtDateTime = d => new Date(d).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 function availabilityBadge(l) {
+  if (l.deal === "pg") {
+    const b = bedsFree(l);
+    if (b === null) return null;
+    return b > 0 ? el("span", "badge free", b === 1 ? t("1 bed free") : t("{n} beds free", { n: b })) : el("span", "badge busy", t("Full now"));
+  }
   if (l.deal !== "bnb" || l.sample) return null;
   const until = occupiedUntil(l);
   return until ? el("span", "badge busy", t("Occupied until {when}", { when: fmtDateTime(until) })) : el("span", "badge free", t("Available now"));
@@ -267,7 +290,8 @@ function availabilityBadge(l) {
 /* Lists: free before occupied (BnB), and featured (paid) listings first within each. */
 const isFeatured = l => !!(l && l.featuredUntil && new Date(l.featuredUntil) > Date.now());
 const featuredBadge = () => el("span", "badge feat", "★ " + t("Featured"));
-const availRank = l => (l.deal === "bnb" && occupiedUntil(l) ? 2 : 0) + (isFeatured(l) ? 0 : 1);
+const isFull = l => (l.deal === "bnb" && !!occupiedUntil(l)) || bedsFree(l) === 0;
+const availRank = l => (isFull(l) ? 2 : 0) + (isFeatured(l) ? 0 : 1);
 const availableFirst = items => items.map((l, i) => [l, i]).sort((a, b) => availRank(a[0]) - availRank(b[0]) || a[1] - b[1]).map(x => x[0]);
 const monthStart = iso => iso.slice(0, 8) + "01";
 function shiftMonth(iso, n) { const d = atHour(monthStart(iso), 12); d.setMonth(d.getMonth() + n); return dayStr(d).slice(0, 8) + "01"; }
@@ -319,7 +343,8 @@ function stayCalendar(l, state, onChange) {
 
 /* ---- Filters (per category; kept on this device) ---- */
 const emptyFilters = () => ({
-  house: { price: {}, kinds: [], bhk: [], furnishing: [], tenants: [], facing: [], sqftMin: "", sqftMax: "", guests: "", stayFrom: "", stayTo: "", availNow: false, verified: false, video: false, project: false, recent: 0 },
+  house: { price: {}, kinds: [], bhk: [], furnishing: [], tenants: [], facing: [], sqftMin: "", sqftMax: "", guests: "", stayFrom: "", stayTo: "", availNow: false, verified: false, video: false, project: false, recent: 0,
+           pgFor: [], sharing: [], pgFood: false, pgAc: false, bedsNow: false },
   land: { price: {}, kinds: [], facing: [], approval: [], sizeMin: "", sizeMax: "", verified: false, video: false, rated4: false, recent: 0 }
 });
 let filters = Object.assign(emptyFilters(), store.get("filters", {}));
@@ -348,6 +373,13 @@ function matchesFilters(l, f) {
     if (num(f.sqftMin) && !(sp.sqft >= num(f.sqftMin))) return false;
     if (num(f.sqftMax) && !(sp.sqft <= num(f.sqftMax))) return false;
     if (num(f.guests) && l.deal === "bnb" && !(sp.guests >= num(f.guests))) return false;
+    if (l.deal === "pg") {
+      if (f.pgFor && f.pgFor.length && !(f.pgFor.includes(sp.pg_for) || sp.pg_for === "coliving")) return false;
+      if (f.sharing && f.sharing.length && !f.sharing.some(k => pgRooms(sp).includes(k))) return false;
+      if (f.pgFood && !(sp.food && sp.food !== "none")) return false;
+      if (f.pgAc && !(sp.ac === "yes" || sp.ac === "both")) return false;
+      if (f.bedsNow && !(bedsFree(l) > 0)) return false;
+    }
     if (l.deal === "bnb" && f.availNow && occupiedUntil(l)) return false;
     if (l.deal === "bnb" && f.stayFrom && f.stayTo && f.stayTo > f.stayFrom && !rangeFree(l, f.stayFrom, f.stayTo)) return false;
   } else {
@@ -362,7 +394,8 @@ function activeFilterCount(cat) {
   const f = filters[cat || category];
   let n = 0;
   Object.values(f.price).forEach(p => { if (num(p.min) || num(p.max)) n++; });
-  ["kinds", "bhk", "furnishing", "tenants", "facing", "approval"].forEach(k => { if (f[k] && f[k].length) n++; });
+  ["kinds", "bhk", "furnishing", "tenants", "facing", "approval", "pgFor", "sharing"].forEach(k => { if (f[k] && f[k].length) n++; });
+  ["pgFood", "pgAc", "bedsNow"].forEach(k => { if (f[k]) n++; });
   ["sqftMin", "sqftMax", "sizeMin", "sizeMax", "guests"].forEach(k => { if (num(f[k])) n++; });
   if (f.verified) n++; if (f.video) n++; if (f.recent) n++; if (f.rated4) n++; if (f.project) n++;
   if (f.availNow) n++; if (f.stayFrom && f.stayTo) n++;
@@ -488,10 +521,21 @@ function viewFilters() {
   const deals = dealFilter === "all" ? CATS[category].deals : [dealFilter];
   deals.forEach(d => {
     f.price[d] = f.price[d] || {};
-    const unit = d === "rent" ? t("₹ per month") : d === "bnb" ? t("₹ per night") : "₹";
+    const unit = d === "rent" ? t("₹ per month") : d === "bnb" ? t("₹ per night") : d === "pg" ? t("₹ per bed / month") : "₹";
     body.append(rangeRow(t("Price") + " · " + t(DEALS[d].chip), f.price[d], "min", "max", unit, update));
   });
-  if (category === "house") {
+  if (category === "house" && deals.includes("pg")) {
+    ["pgFor", "sharing"].forEach(k => { f[k] = f[k] || []; });
+    body.append(pillGroup(t("PG for"), mapLabels({ boys: PG_FOR.boys, girls: PG_FOR.girls }), f.pgFor, update));
+    body.append(pillGroup(t("Room sharing"), mapLabels(SHARING), f.sharing, update));
+    const pr = el("div", "pills");
+    [["pgFood", t("Food included")], ["pgAc", t("AC rooms")], ["bedsNow", t("Beds free now")]].forEach(([key, label]) => {
+      const b = btnEl(label, "pill-opt", () => { f[key] = !f[key]; b.setAttribute("aria-pressed", String(f[key])); update(); });
+      b.setAttribute("aria-pressed", String(!!f[key])); pr.append(b);
+    });
+    const pg1 = el("div", "fgroup"); pg1.append(el("span", "field-label", t("PG / Hostel")), pr); body.append(pg1);
+  }
+  if (category === "house" && deals.some(d => d !== "pg")) {
     body.append(pillGroup(t("BHK"), Object.fromEntries(BHKS.map(b => [b, b >= 5 ? "5+" : String(b)])), f.bhk, update));
     body.append(pillGroup(t("Type"), mapLabels(HOUSE_KINDS), f.kinds, update));
     body.append(rangeRow(t("Size"), f, "sqftMin", "sqftMax", t("sq ft"), update));
@@ -510,7 +554,7 @@ function viewFilters() {
       an.setAttribute("aria-pressed", String(!!f.availNow));
       const anr = el("div", "pills"); anr.append(an); body.append(anr);
     }
-  } else {
+  } else if (category === "land") {
     body.append(pillGroup(t("Type"), mapLabels(LAND_KINDS), f.kinds, update));
     body.append(rangeRow(t("Size"), f, "sizeMin", "sizeMax", t("sq yd"), update));
     body.append(pillGroup(t("Approval"), mapLabels({ vmrda: APPROVAL.vmrda, dtcp: APPROVAL.dtcp, rera: APPROVAL.rera, panchayat: APPROVAL.panchayat }), f.approval, update));
@@ -718,7 +762,7 @@ function afterFilter() {
 function pinIcon(l, on) {
   return L.divIcon({
     className: "pin-wrap",
-    html: '<div class="pin ' + l.deal + (on ? " on" : "") + (occupiedUntil(l) ? " busy" : "") + (isFeatured(l) ? " feat" : "") + '"><b>' + DEALS[l.deal].letter + "</b></div>",
+    html: '<div class="pin ' + l.deal + (on ? " on" : "") + (isFull(l) ? " busy" : "") + (isFeatured(l) ? " feat" : "") + '"><b>' + DEALS[l.deal].letter + "</b></div>",
     iconSize: [30, 30], iconAnchor: [15, 36]
   });
 }
@@ -924,6 +968,7 @@ function openListing(id) {
   const guide = priceGuide(l);
   if (guide) s.append(guide);
   if (l.description) s.append(el("p", "desc", shownText(l, l.description)));
+  if (l.deal === "pg") s.append(pgSection(l));
   if (l.specs && l.specs.project) s.append(projectSection(l));
   if (l.boundaryShape) s.append(plotSection(l));
   const docs = docsSection(l);
@@ -1059,6 +1104,38 @@ function personSummary(sm, kind) {
   return box;
 }
 
+/* ---- PG / hostel details on the listing ---- */
+function pgSection(l) {
+  const sp = l.specs || {};
+  const sec = el("section", "docs pg-sec");
+  sec.append(el("h3", "", "🛏 " + t("PG / Hostel details")));
+  const b = bedsFree(l);
+  if (b !== null) {
+    const line = el("p", "beds " + (b > 0 ? "free" : "full"), b > 0 ? (b === 1 ? t("1 bed free") : t("{n} beds free", { n: b })) : t("Full now. Ask the owner about the next vacancy."));
+    if (sp.beds_at) { const d = Math.floor((Date.now() - new Date(sp.beds_at)) / DAY); line.append(el("span", "msg soft", " · " + (d <= 0 ? t("updated today") : d === 1 ? t("updated yesterday") : t("updated {n} days ago", { n: d })))); }
+    sec.append(line);
+  }
+  if (PG_FOR[sp.pg_for]) sec.append(el("p", "", t("For: {who}", { who: t(PG_FOR[sp.pg_for]) })));
+  const rooms = pgRooms(sp);
+  if (rooms.length) {
+    const tb = el("table", "pg-table");
+    rooms.forEach(k => { const tr = el("tr"); tr.append(el("td", "", t(SHARING[k])), el("td", "", t("{price} / bed / month", { price: inr(Number(sp.rooms[k])) }))); tb.append(tr); });
+    sec.append(tb);
+  }
+  const food = PG_FOOD[sp.food] ? t(PG_FOOD[sp.food]) + (sp.food !== "none" && sp.meals && sp.meals.length ? " · " + sp.meals.filter(m => MEALS[m]).map(m => t(MEALS[m])).join(", ") : "") : "";
+  const ul = el("ul", "doc-list");
+  const row = (k, v) => { if (!v) return; const li = el("li", "doc"); li.append(el("span", "doc-ico", "•"), el("span", "doc-name", k), el("span", "doc-st strong", v)); ul.append(li); };
+  row(t("Food"), food);
+  row(t("Rooms"), PG_AC[sp.ac] ? t(PG_AC[sp.ac]) : "");
+  row(t("Gate closes"), sp.gate || "");
+  row(t("Deposit"), sp.deposit ? inr(Number(sp.deposit)) : "");
+  row(t("Notice period"), sp.notice || "");
+  if (ul.childNodes.length) sec.append(ul);
+  const fac = (sp.facilities || []).filter(k => PG_FACILITIES[k]);
+  if (fac.length) { const tl = el("div", "tag-row"); fac.forEach(k => tl.append(el("span", "tag-chip", t(PG_FACILITIES[k])))); sec.append(tl); }
+  return sec;
+}
+
 /* ---- Builder projects (house for sale marked as a new project) ---- */
 function possessionText(v) {
   if (!v) return "";
@@ -1189,17 +1266,18 @@ function priceBasis(l) {
   if (l.category === "land" && l.deal === "sale") { const yd = landSqyd(sp); return yd ? { v: l.priceValue / yd, unit: "sqyd" } : null; }
   if (l.category === "house" && l.deal === "sale") return sp.sqft > 0 ? { v: l.priceValue / sp.sqft, unit: "sqft" } : null;
   if (l.category === "house" && l.deal === "rent") return sp.bhk ? { v: l.priceValue, unit: "month", bhk: sp.bhk } : null;
+  if (l.deal === "pg") return { v: l.priceValue, unit: "bed", bhk: sp.pg_for || "" };
   return null;
 }
 function priceGuide(l) {
   const me = priceBasis(l);
   if (!me) return null;
   const near = listings.filter(o => o !== l && o.category === l.category && o.deal === l.deal && !o.sample && !isExpired(o) && km([l.lat, l.lng], [o.lat, o.lng]) <= 3)
-    .map(priceBasis).filter(b => b && (me.unit !== "month" || b.bhk === me.bhk)).map(b => b.v).sort((a, b) => a - b);
+    .map(priceBasis).filter(b => b && (!(me.unit === "month" || me.unit === "bed") || b.bhk === me.bhk)).map(b => b.v).sort((a, b) => a - b);
   if (near.length < 2) return null;
   const mid = near.length % 2 ? near[(near.length - 1) / 2] : (near[near.length / 2 - 1] + near[near.length / 2]) / 2;
-  const fmt = v => me.unit === "sqyd" ? t("{amt} / sq yd", { amt: inr(v) }) : me.unit === "sqft" ? t("{amt} / sq ft", { amt: inr(v) }) : inr(v) + " " + t("/ month");
-  const what = me.unit === "sqyd" ? t("plots for sale") : me.unit === "sqft" ? t("houses for sale") : t("{n} BHK homes for rent", { n: me.bhk >= 5 ? "5+" : me.bhk });
+  const fmt = v => me.unit === "sqyd" ? t("{amt} / sq yd", { amt: inr(v) }) : me.unit === "sqft" ? t("{amt} / sq ft", { amt: inr(v) }) : me.unit === "bed" ? t("{price} / bed / month", { price: inr(v) }) : inr(v) + " " + t("/ month");
+  const what = me.unit === "sqyd" ? t("plots for sale") : me.unit === "sqft" ? t("houses for sale") : me.unit === "bed" ? t("PGs (lowest bed price)") : t("{n} BHK homes for rent", { n: me.bhk >= 5 ? "5+" : me.bhk });
   const diff = Math.round((me.v - mid) / mid * 100);
   const box = el("div", "guide");
   box.append(el("strong", "", t("Price guide")));
@@ -1477,6 +1555,9 @@ function viewCompare() {
     [t("Facing"), l => FACING[sp(l).facing] ? t(FACING[sp(l).facing]) : ""],
     [t("Furnishing"), l => FURNISHING[sp(l).furnishing] ? t(FURNISHING[sp(l).furnishing]) : ""],
     [t("Approval"), l => APPROVAL[sp(l).approval] && sp(l).approval !== "unsure" ? t(APPROVAL[sp(l).approval]) : ""],
+    [t("PG for"), l => l.deal === "pg" && PG_FOR[sp(l).pg_for] ? t(PG_FOR[sp(l).pg_for]) : ""],
+    [t("Beds free"), l => bedsFree(l) === null ? "" : bedsFree(l) > 0 ? String(bedsFree(l)) : t("Full now")],
+    [t("Food"), l => l.deal === "pg" && PG_FOOD[sp(l).food] ? t(PG_FOOD[sp(l).food]) : ""],
     [t("Sleeps"), l => l.deal === "bnb" && sp(l).guests ? String(sp(l).guests) : ""],
     [t("Availability"), l => l.deal === "bnb" ? (occupiedUntil(l) ? t("Occupied until {when}", { when: fmtDateTime(occupiedUntil(l)) }) : t("Available now")) : ""],
     [t("Builder / developer"), l => sp(l).project ? shownText(l, sp(l).builder || "") : ""],

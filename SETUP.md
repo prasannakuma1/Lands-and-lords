@@ -177,6 +177,8 @@ If anything fails, take a screenshot and share it.
 
 **Terms of use**: the app has Terms of use (About → Terms of use; linked when people sign up and post). They are a draft written for you: **have your advocate read and adjust them**, especially section 3 on your fee.
 
+**PGs and hostels**: owners post under Houses → **PG / Hostel**: boys, girls or co-living, price per bed for each room type, beds free, food, AC, facilities, gate time, deposit and notice. Visitors contact the owner directly (no commission). PG listings never expire; owners update **Beds free now** in My listings with one tap (no re-approval), and full PGs show "Full now" and move to the bottom. You can update beds too, from Review listings → Live.
+
 **For visitors** (nothing for you to do): sale listings have an **EMI calculator**, every listing has **What's nearby** (schools, hospitals, bus stops, railway stations, beaches, from OpenStreetMap), and **Compare** puts up to 3 properties side by side.
 
 **Every week**: open **Dashboard**. It shows visits, views, contact taps, the most viewed listings and **what people search for**. Areas people search where you have few listings are where to find new owners.

@@ -15,7 +15,9 @@ const SB_KEY = pick(/supabaseKey:\s*"([^"]+)"/);
 const APP = pick(/appName:\s*"([^"]+)"/) || "Lands n Lords";
 if (!SITE.startsWith("https://")) throw new Error("Site address not found (og:url in index.html, or set SITE_URL).");
 
-const DEAL = { rent: "for rent", sale: "for sale", lease: "for lease", bnb: "BnB stay" };
+const DEAL = { rent: "for rent", sale: "for sale", lease: "for lease", bnb: "BnB stay", pg: "PG / hostel" };
+const PG_FOR = { boys: "Boys PG", girls: "Girls PG", coliving: "Co-living PG" };
+const SHARING = { single: "Single room", double: "2 sharing", triple: "3 sharing", four: "4+ sharing" };
 const CAT = { house: "House", land: "Land" };
 const KIND = { flat: "Apartment flat", house: "Independent house", villa: "Villa", portion: "Portion / floor", residential: "Residential plot", agricultural: "Agricultural land", commercial: "Commercial plot" };
 const FACING = { east: "East", west: "West", north: "North", south: "South", ne: "North-east", nw: "North-west", se: "South-east", sw: "South-west" };
@@ -32,11 +34,20 @@ function price(l) {
   const short = v >= 1e7 ? "₹" + +(v / 1e7).toFixed(2) + " Crore" : v >= 1e5 ? "₹" + +(v / 1e5).toFixed(2) + " Lakh" : inr(v);
   if (l.deal === "rent") return inr(v) + " / month";
   if (l.deal === "bnb") return inr(v) + " / night";
+  if (l.deal === "pg") return "from " + inr(v) + " / bed / month";
   if (l.deal === "lease") return unit === "month" ? inr(v) + " / month" : short + " lease";
   return short;
 }
 function facts(l) {
   const sp = l.specs || {}, out = [];
+  if (l.deal === "pg") {
+    if (PG_FOR[sp.pg_for]) out.push(PG_FOR[sp.pg_for]);
+    const rooms = Object.keys(SHARING).filter(k => sp.rooms && Number(sp.rooms[k]) > 0);
+    if (rooms.length) out.push(rooms.map(k => SHARING[k] + " " + inr(sp.rooms[k])).join(", "));
+    if (sp.food && sp.food !== "none") out.push(sp.food === "veg" ? "Veg food" : "Veg and non-veg food");
+    if (sp.ac === "yes" || sp.ac === "both") out.push("AC rooms");
+    return out.join(" · ");
+  }
   if (sp.project) out.push("New project" + (sp.builder ? " by " + sp.builder : ""));
   if (sp.bhk) out.push((sp.bhk >= 5 ? "5+" : sp.bhk) + " BHK");
   if (KIND[sp.kind]) out.push(KIND[sp.kind]);
@@ -45,7 +56,7 @@ function facts(l) {
   if (FACING[sp.facing]) out.push(FACING[sp.facing] + " facing");
   return out.length ? out.join(" · ") : (l.details || "");
 }
-const label = l => (CAT[l.category] || "Property") + " " + (DEAL[l.deal] || "");
+const label = l => l.deal === "pg" ? "PG / hostel" : (CAT[l.category] || "Property") + " " + (DEAL[l.deal] || "");
 const page = (title, desc, canonical, image, body, jsonld) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><meta name="description" content="${esc(desc)}"><link rel="canonical" href="${esc(canonical)}">
@@ -141,19 +152,19 @@ ${l.description ? `<p>${esc(hide(l, l.description))}</p>` : ""}
 }
 
 // All listings, grouped by type, with area names (helps searches like "plots for sale Bhogapuram").
-const groups = [["house", "rent"], ["house", "lease"], ["house", "sale"], ["house", "bnb"], ["land", "sale"], ["land", "lease"]];
+const groups = [["house", "rent"], ["house", "pg"], ["house", "lease"], ["house", "sale"], ["house", "bnb"], ["land", "sale"], ["land", "lease"]];
 let idx = `<h1>Houses and land in Visakhapatnam</h1><p class="soft">${listings.length} live listings on ${esc(APP)}, each checked before it appears.</p>`;
 for (const [c, d] of groups) {
   const items = listings.filter(l => l.category === c && l.deal === d);
   if (!items.length) continue;
   const areas = [...new Set(items.map(l => hide(l, l.area).split(",")[0].trim()).filter(Boolean))].slice(0, 12);
-  idx += `<h2>${esc((c === "house" ? (d === "bnb" ? "BnB stays" : "Houses " + DEAL[d]) : "Land " + DEAL[d]))} (${items.length})</h2>`;
+  idx += `<h2>${esc((c === "house" ? (d === "bnb" ? "BnB stays" : d === "pg" ? "PGs and hostels" : "Houses " + DEAL[d]) : "Land " + DEAL[d]))} (${items.length})</h2>`;
   if (areas.length) idx += `<p class="soft">In ${esc(areas.join(", "))}</p>`;
   idx += `<ul class="list">${items.map(l => `<li><a href="${esc(l.public_id)}.html"><strong>${esc(hide(l, l.title))}</strong><br><span class="soft">${esc(hide(l, l.area))} · ${esc(price(l))}</span></a></li>`).join("")}</ul>`;
 }
 if (!listings.length) idx += `<p>No live listings right now. <a href="../">Open the map</a>.</p>`;
 writeFileSync(root + "p/index.html", page(`Houses and land for rent and sale in Visakhapatnam | ${APP}`,
-  `Verified houses for rent, sale and lease, plots and land for sale and lease, and BnB stays in Visakhapatnam. ${listings.length} live listings.`,
+  `Verified houses for rent, sale and lease, PGs and hostels, plots and land for sale and lease, and BnB stays in Visakhapatnam. ${listings.length} live listings.`,
   SITE + "p/", SITE + "icons/og-image.jpg", idx, null));
 urls.push({ loc: SITE + "p/", mod: newest });
 

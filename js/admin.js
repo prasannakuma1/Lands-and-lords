@@ -167,6 +167,7 @@ async function viewAdmin(tab) {
         acts.append(renewButton(r, () => viewAdmin(tab)));
       } else acts.append(btnEl(t("View on map"), "btn small", () => { closePanel(); focusListing(r.public_id); }), vt, ft);
       if (r.deal === "bnb") acts.append(availabilityButton(r, () => viewAdmin(tab)));
+      if (r.deal === "pg") card.append(bedsControl(r, () => viewAdmin(tab)));
       acts.append(closeButton(r, () => viewAdmin(tab)), askReason(t("Remove from map"), "rejected", t("Removed from the map.")));
     } else acts.append(approve);
     if (tab !== "closed") card.append(reelRow);
@@ -294,7 +295,7 @@ function stageBox(e, after) {
   });
   box.append(fieldOf(t("Stage"), sel), money, fieldOf(t("Notes"), notes), save);
   // Rent and lease: set up ratings between the tenant and the owner.
-  if (cur === "won" && /^(HR|HL|LL)-/.test(e.listing_id || "")) {
+  if (cur === "won" && /^(HR|HL|LL|HP)-/.test(e.listing_id || "")) {
     const rb = btnEl(t("Set up ratings for this rental"), "btn small", async () => {
       rb.disabled = true;
       const res = await sb.rpc("create_rental", { p_public_id: e.listing_id, p_tenant_name: e.name });
